@@ -29,18 +29,21 @@
   <symbol id="i-check" viewBox="0 0 20 20"><path d="m4.500 10.500 3.500 3.500 7.500-8"/></symbol>
   <symbol id="i-prev-frame" viewBox="0 0 20 20"><path d="M5 5v10M14.500 5v10L8 10z"/></symbol>
   <symbol id="i-next-frame" viewBox="0 0 20 20"><path d="M15 5v10M5.500 5v10L12 10z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 5v10M5 10h10"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 20 20"><path d="M5 10h10"/></symbol>
   <symbol id="i-film" viewBox="0 0 20 20"><path d="M3 4.500h14v11H3zM7.700 4.500v11M12.300 4.500v11"/></symbol>
 </svg>
 
 <aside data-tauri-drag-region>
   <div class="brand" data-tauri-drag-region>Clips</div>
   <nav id="nav" aria-label="Library"></nav>
+  <div id="games" role="group" aria-label="Games"></div>
+  <button id="settings"><svg><use href="#i-gear"/></svg>Settings</button>
 </aside>
 
 <header data-tauri-drag-region>
   <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search" aria-label="Search clips and games"></label>
   <div class="gap" data-tauri-drag-region></div>
-  <button class="icon" id="settings" title="Settings" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
   <div class="window">
     <button data-window="minimize" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
     <button data-window="toggleMaximize" aria-label="Maximize"><svg viewBox="0 0 12 12"><rect x="2.500" y="2.500" width="7" height="7"/></svg></button>
@@ -73,25 +76,35 @@
 <div id="menu" popover role="menu"></div>
 
 <dialog id="viewer" aria-label="Clip">
-  <div class="v-main">
-    <button class="step" id="v-prev" aria-label="Newer clip"><svg><use href="#i-back"/></svg></button>
-    <button class="step" id="v-next" aria-label="Older clip"><svg><use href="#i-next"/></svg></button>
+  <div class="v-main" id="player">
+    <button class="step" id="v-prev" title="Newer clip (Page Up)" aria-label="Newer clip"><svg><use href="#i-back"/></svg></button>
+    <button class="step" id="v-next" title="Older clip (Page Down)" aria-label="Older clip"><svg><use href="#i-next"/></svg></button>
     <div id="stage"></div>
-    <div id="trim">
-      <button class="icon" id="v-play" aria-label="Play or pause"><svg><use href="#i-play"/></svg></button>
-      <button class="icon" id="v-back" title="Previous frame (,)" aria-label="Previous frame"><svg><use href="#i-prev-frame"/></svg></button>
-      <button class="icon" id="v-forward" title="Next frame (.)" aria-label="Next frame"><svg><use href="#i-next-frame"/></svg></button>
-      <div id="track">
+    <div id="hud">
+      <div id="moments" class="video-only"></div>
+      <div id="track" class="video-only">
         <div id="range"></div><div id="head"></div>
         <input type="range" id="t-seek" min="0" step="0.01" aria-label="Position">
         <input type="range" id="t-start" min="0" step="0.05" aria-label="Trim start">
         <input type="range" id="t-end" min="0" step="0.05" aria-label="Trim end">
       </div>
-      <span id="v-time"></span>
-      <select id="v-speed" aria-label="Playback speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
-      <button class="icon" id="v-mute" title="Mute" aria-label="Mute"><svg><use href="#i-sound"/></svg></button>
-      <button class="icon" id="v-fit" title="Fill the screen" aria-label="Fill the screen"><svg><use href="#i-fit"/></svg></button>
-      <button class="icon" id="v-full" title="Full screen" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
+      <div id="controls">
+        <button class="icon video-only" id="v-play" title="Play or pause (Space)" aria-label="Play or pause"><svg><use href="#i-play"/></svg></button>
+        <button class="icon video-only" id="v-back" title="Previous frame (,)" aria-label="Previous frame"><svg><use href="#i-prev-frame"/></svg></button>
+        <button class="icon video-only" id="v-forward" title="Next frame (.)" aria-label="Next frame"><svg><use href="#i-next-frame"/></svg></button>
+        <button class="icon video-only" id="v-mute" title="Mute (M)" aria-label="Mute"><svg><use href="#i-sound"/></svg></button>
+        <input type="range" class="video-only" id="v-volume" min="0" max="1" step="0.05" aria-label="Volume">
+        <span id="v-time" class="video-only"></span>
+        <span class="gap"></span>
+        <div id="zoom" role="group" aria-label="Zoom">
+          <button class="icon" id="z-out" title="Zoom out (−)" aria-label="Zoom out"><svg><use href="#i-minus"/></svg></button>
+          <button id="z-reset" title="Reset zoom (0)"></button>
+          <button class="icon" id="z-in" title="Zoom in (+), or use the mouse wheel" aria-label="Zoom in"><svg><use href="#i-plus"/></svg></button>
+        </div>
+        <select id="v-speed" class="video-only" aria-label="Playback speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+        <button class="icon" id="v-fit" title="Stretch to fill" aria-label="Stretch to fill"><svg><use href="#i-fit"/></svg></button>
+        <button class="icon" id="v-full" title="Full screen (F)" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
+      </div>
     </div>
   </div>
   <div class="v-side">
@@ -116,6 +129,7 @@
         <option value="slow">Slow motion ½×</option>
         <option value="gif">GIF, up to 20 s</option>
       </select>
+      <label id="v-crop" hidden><input type="checkbox" class="switch" checked>Save zoomed in</label>
       <button class="primary" id="v-export">Save copy</button>
     </div>
   </div>

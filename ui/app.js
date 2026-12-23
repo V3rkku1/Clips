@@ -53,11 +53,11 @@ function ago(ms) {
 
 const isImage = i => i.seconds == null;
 const PAGES = [
-  { id: 'all', name: 'Clips', test: i => !isImage(i) },
-  { id: 'fav', name: 'Favorites', test: i => isFavorite(i) },
-  { id: 'shots', name: 'Screenshots', test: i => i.kind === 'Screenshots' },
-  { id: 'gif', name: 'GIFs', test: i => i.kind === 'GIFs' },
-  { id: 'rec', name: 'Recordings', test: i => i.kind === 'Recordings' },
+  { id: 'all', icon: 'library', name: 'Clips', test: i => !isImage(i) },
+  { id: 'fav', icon: 'star', name: 'Favorites', test: i => isFavorite(i) },
+  { id: 'shots', icon: 'camera', name: 'Screenshots', test: i => i.kind === 'Screenshots' },
+  { id: 'gif', icon: 'film', name: 'GIFs', test: i => i.kind === 'GIFs' },
+  { id: 'rec', icon: 'record', name: 'Recordings', test: i => i.kind === 'Recordings' },
 ];
 const SETTINGS = { id: 'settings' };
 page = PAGES[0];
@@ -75,17 +75,29 @@ async function refresh() {
 }
 
 function renderNav() {
-  $('nav').replaceChildren(...PAGES.filter(p => p.id === 'all' || p === page || items.some(p.test)).map(p => {
-    const b = el('button', { onclick: () => go(p), textContent: p.name });
-    if (p === page) b.setAttribute('aria-current', 'page');
+  const entry = (on, props, ...inner) => {
+    const b = el('button', props, ...inner);
+    if (on) b.setAttribute('aria-current', 'page');
     return b;
+  };
+  const count = n => el('small', { textContent: n || '' });
+  $('nav').replaceChildren(...PAGES.filter(p => p.id === 'all' || p === page || items.some(p.test)).map(p =>
+    entry(p === page, { onclick: () => go(p) }, icon(p.icon), p.name, count(items.filter(p.test).length))));
+  const names = [...new Set(items.map(i => i.game))].sort();
+  $('games').replaceChildren(...(names.length ? [el('h2', { textContent: 'Games' })] : []), ...names.map(g => {
+    const of = items.filter(i => i.game === g), img = el('img', { alt: '' }), known = thumbs.get(of[0].path);
+    if (known) { img.src = known; img.className = 'ready'; } else { img.dataset.path = of[0].path; queue.push(img); }
+    return entry(g === game && page !== SETTINGS, { title: g, onclick: () => { const same = g === game && page !== SETTINGS; go(page === SETTINGS ? PAGES[0] : page, same ? '' : g); } },
+      img, el('span', { textContent: g }), count(of.filter(page.test ?? PAGES[0].test).length));
   }));
-  $('settings').classList.toggle('on', page === SETTINGS);
+  pump();
+  page === SETTINGS ? $('settings').setAttribute('aria-current', 'page') : $('settings').removeAttribute('aria-current');
 }
 
-function go(p) {
+function go(p, inGame = '') {
   page = p;
-  $('search').value = game = filter = '';
+  game = inGame;
+  $('search').value = filter = '';
   picked = null;
   $('view').scrollTop = 0;
   renderNav();
@@ -146,11 +158,11 @@ function preview(button, thumb, i) {
 /** Rare plays and the newest clip get four times the space. */
 function card(i, newest) {
   const t = tag(i), order = picked?.indexOf(i.path);
-  const thumb = el('div', { className: 'thumb' }, picture(i));
+  const thumb = el('div', { className: 'thumb' }, picture(i), isImage(i) ? null : el('span', { className: 'long', textContent: time(i.seconds) }));
   const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey ? pick(i) : openViewer(i) }, thumb,
     t && el('span', { className: 'tag', textContent: t }),
     el('span', { className: 'about' }, el('b', { textContent: label(i) }),
-      el('small', { textContent: [game ? '' : i.game, ago(i.time), isImage(i) ? '' : time(i.seconds)].filter(Boolean).join(' · ') })));
+      el('small', { textContent: [game ? '' : i.game, ago(i.time)].filter(Boolean).join(' · ') })));
   if (picked) b.setAttribute('aria-pressed', String(order >= 0));
   if (order >= 0) b.append(el('span', { className: 'order', textContent: order + 1 }));
   else if (isFavorite(i)) b.append(icon('star'));
@@ -165,22 +177,23 @@ function visible() {
   return sort === 'time' ? list : list.sort((a, b) => (b[sort] ?? 0) - (a[sort] ?? 0));
 }
 
-/** Games as the headline, then one chip per kind of play, the sort order and picking. */
+const cardSize = px => $('view').style.setProperty('--card', `${px}px`);
+cardSize(localStorage.card ?? 240);
+
+/** Where you are, then one chip per kind of play, the sort order and picking. */
 function bar() {
-  const here = items.filter(page.test);
-  const tags = RANK.filter(t => here.some(i => tag(i) === t && (!game || i.game === game)));
-  const name = (value, text) => el('button', { ariaPressed: String(game === value), onclick: () => { game = value; filter = ''; renderLibrary(); } },
-    text, el('sup', { textContent: here.filter(i => !value || i.game === value).length }));
+  const here = items.filter(i => page.test(i) && (!game || i.game === game));
+  const tags = RANK.filter(t => here.some(i => tag(i) === t));
   const chip = (value, text) => el('button', { className: 'chip', textContent: text, ariaPressed: String(filter === value), onclick: () => { filter = value; renderLibrary(); } });
   return el('div', { className: 'bar' },
-    el('div', { className: 'games', role: 'group', ariaLabel: 'Games' }, name('', 'All games'), ...[...new Set(here.map(i => i.game))].sort().map(g => name(g, g))),
-    el('div', { className: 'tools' },
-      ...(tags.length ? [chip('', 'All plays'), ...tags.map(t => chip(t, t))] : []),
+    el('div', { className: 'head' }, el('h1', {}, game || page.name, el('small', { textContent: `${game && page.id !== 'all' ? page.name + ', ' : ''}${here.length} ${here.length === 1 ? 'file' : 'files'}, ${bytes(here.reduce((a, i) => a + i.size, 0))}` })),
       el('span', { className: 'gap' }),
+      el('input', { type: 'range', className: 'size', min: 170, max: 420, value: localStorage.card ?? 240, title: 'Picture size', ariaLabel: 'Picture size', style: `--at:${((localStorage.card ?? 240) - 170) / 2.5}%`, oninput: e => { cardSize(localStorage.card = e.target.value); paint(e.target); } }),
       page.id === 'all' || page.id === 'fav' ? el('button', { className: 'soft', textContent: 'Select', ariaPressed: String(!!picked), onclick: () => { picked = picked ? null : []; renderLibrary(); renderPicked(); } }) : '',
-      el('button', { className: 'soft', textContent: 'Open folder', title: bytes(items.reduce((a, i) => a + i.size, 0)), onclick: () => call('reveal', { path: null }) }),
+      el('button', { className: 'soft', textContent: 'Open folder', onclick: () => call('reveal', { path: null }) }),
       el('select', { ariaLabel: 'Sort by', onchange: e => { sort = e.target.value; renderLibrary(); } },
-        ...[['time', 'Newest'], ['seconds', 'Longest'], ['size', 'Largest']].map(([value, text]) => el('option', { value, textContent: text, selected: sort === value })))));
+        ...[['time', 'Newest'], ['seconds', 'Longest'], ['size', 'Largest']].map(([value, text]) => el('option', { value, textContent: text, selected: sort === value })))),
+    tags.length ? el('div', { className: 'tools' }, chip('', 'All plays'), ...tags.map(t => chip(t, t))) : '');
 }
 
 function renderLibrary() {
@@ -285,9 +298,12 @@ function openViewer(i) {
   $('v-next').disabled = !neighbor(1);
   $('stage').classList.remove('fill');
   $('v-fit').classList.remove('on');
+  Object.assign(view, { z: 1, x: 0, y: 0 });
   const src = convertFileSrc(i.path);
-  video = isVideo ? el('video', { src, autoplay: true, onclick: playPause }) : null;
-  $('stage').replaceChildren(video ?? el('img', { src, alt: i.name }));
+  video = isVideo ? el('video', { src, autoplay: true, volume: localStorage.volume ?? 1 }) : null;
+  $('stage').replaceChildren(video ?? el('img', { src, alt: i.name, draggable: false }));
+  drawZoom();
+  $('moments').replaceChildren();
   if (video) {
     $('v-mute').classList.remove('on');
     $('v-speed').value = 1;
@@ -301,11 +317,95 @@ function openViewer(i) {
     drawTrim();
     $('track').style.backgroundImage = '';
     // Pictures along the timeline. Long recordings would take too long to scan.
+    invoke('moments', { path: i.path }).then(m => { if (current === i) drawMoments(m); }, () => {});
     if (i.seconds < 300) invoke('filmstrip', { path: i.path }).then(p => { if (current === i) $('track').style.backgroundImage = `url("${convertFileSrc(p)}")`; }, () => {});
   }
   if (!$('viewer').open) $('viewer').showModal();
   $('v-close').focus();
 }
+
+// ---------- Zoom: wheel or keys, drag to move ----------
+
+/** z is the zoom, x and y the shift as a part of the stage, so a new window size changes nothing. */
+const view = { z: 1, x: 0, y: 0 };
+const bound = v => Math.min(Math.max(v, 1 - view.z), 0);
+function zoom(z, x = .5, y = .5) {
+  const by = Math.min(Math.max(z, 1), 8) / view.z;
+  view.z *= by;
+  if (view.z < 1.01) view.z = 1;
+  view.x = bound(x - (x - view.x) * by); // what is under the pointer stays there
+  view.y = bound(y - (y - view.y) * by);
+  drawZoom();
+}
+function drawZoom() {
+  const s = $('stage'), on = view.z > 1;
+  s.firstChild.style.transform = on ? `translate(${view.x * 100}%, ${view.y * 100}%) scale(${view.z})` : '';
+  s.classList.toggle('zoomed', on);
+  $('z-reset').textContent = `${Math.round(view.z * 100)}%`;
+  $('z-out').disabled = !on;
+  $('v-crop').hidden = !on;
+}
+/** The visible part of the picture itself, without the black around it: x, y, width, height from 0 to 1. */
+function crop() {
+  const s = $('stage'), v = s.firstChild;
+  if (view.z === 1 || !$('v-crop').firstChild.checked) return null;
+  const wide = s.classList.contains('fill') ? 1 : (v.videoWidth / v.videoHeight) / (s.clientWidth / s.clientHeight);
+  const axis = (size, shift) => {
+    const from = (1 - size) / 2, a = Math.max((-shift / view.z - from) / size, 0), b = Math.min(((1 - shift) / view.z - from) / size, 1);
+    return [a, b - a];
+  };
+  const [x, w] = axis(Math.min(wide, 1), view.x), [y, h] = axis(Math.min(1 / wide, 1), view.y);
+  return [x, y, w, h];
+}
+$('stage').onwheel = e => {
+  const r = $('stage').getBoundingClientRect();
+  zoom(view.z * 1.0015 ** -e.deltaY, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+};
+let dragged = false;
+$('stage').onpointerdown = e => { dragged = false; if (e.button === 0) $('stage').setPointerCapture(e.pointerId); };
+$('stage').onpointermove = e => {
+  if (!(e.buttons & 1) || view.z === 1 || !(e.movementX || e.movementY)) return;
+  dragged = true;
+  view.x = bound(view.x + e.movementX / $('stage').clientWidth);
+  view.y = bound(view.y + e.movementY / $('stage').clientHeight);
+  drawZoom();
+};
+$('stage').onclick = () => { if (video && !dragged) playPause(); };
+$('stage').ondblclick = () => { if (!dragged) fullScreen(); };
+$('z-in').onclick = () => zoom(view.z * 1.4);
+$('z-out').onclick = () => zoom(view.z / 1.4);
+$('z-reset').onclick = () => zoom(1);
+
+// ---------- Full screen: the controls lie over the picture and leave when nothing moves ----------
+
+const fullScreen = () => document.fullscreenElement ? document.exitFullscreen() : $('player').requestFullscreen();
+let idle;
+function awake() {
+  $('player').classList.remove('idle');
+  clearTimeout(idle);
+  idle = setTimeout(() => $('player').classList.toggle('idle', !!video && !video.paused && !$('hud').matches(':hover')), 2000);
+}
+$('player').onpointermove = awake;
+document.onfullscreenchange = () => { $('v-full').classList.toggle('on', !!document.fullscreenElement); awake(); };
+
+// ---------- Kills on the timeline ----------
+
+let stops = [];
+function drawMoments(list) {
+  const order = Object.keys(EVENTS), best = [];
+  for (const [ago, id] of list) {
+    const at = current.seconds - ago, last = best.at(-1);
+    if (at < 0 || !EVENTS[id]) continue;
+    // One kill reports several events at once. The rarest names it.
+    if (last && at - last.at < .3) { if (id !== 'death' && order.indexOf(id) > order.indexOf(last.id)) last.id = id; }
+    else best.push({ at, id });
+  }
+  stops = best.map(b => Math.max(b.at - 1.5, 0));
+  $('moments').replaceChildren(...best.map((b, n) => el('button', { className: b.id, title: `Jump to ${time(b.at)}`, style: `left:calc(6px + ${b.at / current.seconds} * (100% - 12px))`, onclick: () => jump(stops[n]) },
+    b.id === 'kill' ? 'Kill' : EVENTS[b.id])));
+}
+const jump = to => { video.currentTime = Math.min(Math.max(to, 0), current.seconds); drawHead(); };
+const nextMoment = () => { if (stops.length) { jump(stops.find(s => s > video.currentTime + .1) ?? stops[0]); video.play(); } };
 
 function tick() {
   if (!video) return;
@@ -338,14 +438,16 @@ const step = frames => { video.pause(); video.currentTime = Math.min(Math.max(vi
 $('v-back').onclick = () => step(-1);
 $('v-forward').onclick = () => step(1);
 $('v-speed').onchange = e => { video.playbackRate = +e.target.value; };
-$('v-frame').onclick = async () => { await call('save_frame', { path: current.path, at: video.currentTime }); toast('Frame saved to Screenshots'); };
+$('v-frame').onclick = async () => { await call('save_frame', { path: current.path, at: video.currentTime, crop: crop() }); toast('Frame saved to Screenshots'); };
 $('v-play').onclick = playPause;
 $('t-seek').oninput = e => { video.currentTime = +e.target.value; drawHead(); };
 $('t-start').oninput = e => { video.pause(); range.start = Math.min(+e.target.value, range.end - .5); video.currentTime = range.start; drawTrim(); };
 $('t-end').oninput = e => { video.pause(); range.end = Math.max(+e.target.value, range.start + .5); video.currentTime = range.end; drawTrim(); };
-$('v-mute').onclick = e => { video.muted = !video.muted; e.currentTarget.classList.toggle('on', video.muted); };
+$('v-mute').onclick = () => { video.muted = !video.muted; $('v-mute').classList.toggle('on', video.muted); };
+$('v-volume').value = localStorage.volume ?? 1;
+$('v-volume').oninput = e => { video.volume = localStorage.volume = e.target.value; if (video.muted) $('v-mute').click(); paint(e.target); };
 $('v-fit').onclick = e => e.currentTarget.classList.toggle('on', $('stage').classList.toggle('fill'));
-$('v-full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('stage').requestFullscreen();
+$('v-full').onclick = fullScreen;
 $('v-close').onclick = () => $('viewer').close();
 $('v-reveal').onclick = () => reveal(current);
 $('v-copy').onclick = () => copy(current);
@@ -355,7 +457,7 @@ const move = step => { const next = neighbor(step); if (next) openViewer(next); 
 $('v-prev').onclick = () => move(-1);
 $('v-next').onclick = () => move(1);
 // The video keeps the file open on Windows: let go of it before the file moves.
-const release = () => { if (video) { video.pause(); video.removeAttribute('src'); video.load(); video = null; } };
+const release = () => { if (document.fullscreenElement) document.exitFullscreen(); if (video) { video.pause(); video.removeAttribute('src'); video.load(); video = null; } };
 $('v-delete').onclick = async () => {
   release();
   try { await remove(current); } finally { $('viewer').close(); }
@@ -377,7 +479,7 @@ $('v-export').onclick = async () => {
   b.disabled = true;
   b.textContent = 'Saving…';
   try {
-    await call('export_item', { path: current.path, options: { ...range, mute: video.muted, vertical: f === 'vertical', slow: f === 'slow', gif: f === 'gif', maxMb: +f || null } });
+    await call('export_item', { path: current.path, options: { ...range, mute: video.muted, vertical: f === 'vertical', slow: f === 'slow', gif: f === 'gif', maxMb: +f || null, crop: crop() } });
     await refresh();
     toast('Copy saved to your library');
   } finally { b.disabled = false; b.textContent = 'Save copy'; }
@@ -386,11 +488,20 @@ $('viewer').onclose = () => { release(); $('stage').replaceChildren(); refresh()
 $('viewer').onclick = e => { if (e.target === $('viewer')) $('viewer').close(); };
 document.onkeydown = e => {
   if (!$('viewer').open || e.target.matches('#v-name, select')) return;
-  const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key], frame = { ',': -1, '.': 1 }[e.key];
-  if (e.key === ' ' && video && !e.target.matches('button')) { e.preventDefault(); playPause(); }
-  else if (way && !e.target.matches('input')) move(way);
-  else if (frame && video) step(frame);
+  const seek = { ArrowLeft: -5, ArrowRight: 5 }[e.key], frame = { ',': -1, '.': 1 }[e.key], way = { PageUp: -1, PageDown: 1 }[e.key];
+  const size = { '+': 1.4, '=': 1.4, '-': 1 / 1.4, 0: 0 }[e.key];
+  awake();
+  if (e.ctrlKey || e.altKey) return;
+  if (way) { e.preventDefault(); move(way); }
+  else if (size != null) zoom(view.z * size);
+  else if (e.key === 'f') fullScreen();
   else if (e.key === 'Delete') $('v-delete').click();
+  else if (!video) return;
+  else if (e.key === ' ' && !e.target.matches('button')) { e.preventDefault(); playPause(); }
+  else if (seek && !e.target.matches('#t-start, #t-end, #v-volume')) { e.preventDefault(); jump(video.currentTime + seek); }
+  else if (frame) step(frame);
+  else if (e.key === 'm') $('v-mute').click();
+  else if (e.key === 'n') nextMoment();
 };
 
 // ---------- Settings ----------
@@ -648,6 +759,7 @@ addEventListener('focus', () => { if (config && !$('viewer').open) refresh(); })
   renderStatus();
   go(PAGES[0]);
   // The window stays hidden until now. Nothing is on screen yet, so no animation frame would come.
+  paint($('v-volume'));
   invoke('ready');
   await refresh();
 })();

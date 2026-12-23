@@ -78,6 +78,13 @@ impl App {
         }
     }
 
+    /// The marks of the last `seconds`, to be written into a clip that ends now.
+    pub fn moments(&self, seconds: f32) -> String {
+        let marks = self.marks.lock().unwrap();
+        let ago = marks.iter().map(|(t, id)| (t.elapsed().as_secs_f32(), id)).filter(|m| m.0 < seconds);
+        ago.map(|(t, id)| format!("{t:.2}={id}")).collect::<Vec<_>>().join(",")
+    }
+
     pub fn error(&self, message: String) {
         eprintln!("{message}");
         let _ = self.handle.emit("problem", message);
@@ -245,8 +252,13 @@ fn export_item(app: Shared, path: PathBuf, options: Export) -> Reply<PathBuf> {
 }
 
 #[tauri::command(async)]
-fn save_frame(app: Shared, path: PathBuf, at: f64) -> Reply<PathBuf> {
-    library::owned(&app, &path).and_then(|p| library::frame(&p, at)).map_err(text)
+fn save_frame(app: Shared, path: PathBuf, at: f64, crop: Option<[f64; 4]>) -> Reply<PathBuf> {
+    library::owned(&app, &path).and_then(|p| library::frame(&p, at, crop)).map_err(text)
+}
+
+#[tauri::command(async)]
+fn moments(app: Shared, path: PathBuf) -> Reply<Vec<(f32, String)>> {
+    library::owned(&app, &path).and_then(|p| library::moments(&p)).map_err(text)
 }
 
 #[tauri::command(async)]
@@ -388,7 +400,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, clip_last, buffer, ready, save_frame, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
+            capture, clip_last, buffer, ready, save_frame, moments, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")

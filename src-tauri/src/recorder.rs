@@ -358,11 +358,12 @@ pub fn run(mut c: Command) -> Result<()> {
 }
 
 /// Lossless: the ring already holds H.264 and AAC, only the container changes.
-pub fn remux(input: impl FnOnce(&mut dyn Write) -> std::io::Result<()>, out: &Path) -> Result<()> {
+pub fn remux(input: impl FnOnce(&mut dyn Write) -> std::io::Result<()>, out: &Path, moments: &str) -> Result<()> {
     let mut c = ffmpeg();
     sys::low_priority(&mut c); // a clip is saved in the middle of a fight
     let mut child = c
-        .args(["-fflags", "+discardcorrupt", "-f", "mpegts", "-i", "pipe:0", "-map", "0", "-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
+        .args(["-fflags", "+discardcorrupt", "-f", "mpegts", "-i", "pipe:0", "-map", "0", "-c", "copy", "-movflags", "+faststart"])
+        .args(["-metadata", &format!("comment={}{moments}", library::MOMENTS), "-f", "mp4"])
         .arg(out)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -379,12 +380,13 @@ pub fn remux(input: impl FnOnce(&mut dyn Write) -> std::io::Result<()>, out: &Pa
 }
 
 pub fn save_clip(app: &App, seconds: f32, label: &str) -> Result<PathBuf> {
+    let moments = app.moments(seconds);
     let chunks = app.ring.lock().unwrap().last(Duration::from_secs_f32(seconds), Instant::now());
     if chunks.is_empty() {
         bail!("Nothing to clip yet. Open a game, or turn on desktop capture in Settings.");
     }
     let path = library::new_file(app, "Clips", label, "mp4")?;
-    remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path)?;
+    remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path, &moments)?;
     Ok(path)
 }
 
@@ -427,9 +429,10 @@ pub fn toggle_recording(app: &App) -> Result<Option<PathBuf>> {
 pub fn finish_recording(app: &App) -> Option<Result<PathBuf>> {
     let ts = app.recording.lock().unwrap().take()?;
     let written = app.ring.lock().unwrap().stop_recording();
+    let moments = app.moments(f32::MAX);
     app.set_status(|s| s.recording = false);
     let mp4 = ts.with_extension("mp4");
-    let result = remux(|w| std::io::copy(&mut File::open(&ts)?, w).map(drop), &mp4).and_then(|_| {
+    let result = remux(|w| std::io::copy(&mut File::open(&ts)?, w).map(drop), &mp4, &moments).and_then(|_| {
         std::fs::remove_file(&ts)?; // only once the mp4 is complete
         written.context("Recording stopped early, the disk refused a write")?;
         Ok(mp4)
@@ -516,7 +519,7 @@ mod tests {
                 continue;
             }
             let path = std::env::temp_dir().join(format!("clips-capture-{}.mp4", std::process::id()));
-            remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path).unwrap();
+            remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path, "").unwrap();
             let info = ffmpeg().args(["-loglevel", "info", "-i"]).arg(&path).output().unwrap();
             let info = String::from_utf8_lossy(&info.stderr).into_owned();
             println!("{info}");

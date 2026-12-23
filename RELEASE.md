@@ -8,6 +8,13 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.4**
+- Player: real full screen with controls that hide by themselves (F or double-click)
+- Zoom up to 800% with the mouse wheel, drag to look around, and save the clip or a frame zoomed in
+- Kills on the timeline: click one to jump there, N for the next. For clips made with this version
+- Volume, 5 second steps with the arrow keys, Page Up and Page Down for the next clip
+- Your games in the sidebar, adjustable picture size, cleaner look
+
 **New in 0.3.1**
 - VALORANT: a kill late in the round now counts with the earlier ones, so 3K plus one more makes a 4K clip
 - VALORANT: no more clips from menus, the practice range, other windows, or teammates you watch while dead

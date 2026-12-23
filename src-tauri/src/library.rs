@@ -164,7 +164,30 @@ pub struct Export {
     gif: bool,
     /// Target size, for chat apps with an upload limit.
     max_mb: Option<f64>,
+    /// The part of the picture that was zoomed in on: x, y, width, height from 0 to 1.
+    #[serde(default)]
+    crop: Option<[f64; 4]>,
 }
+
+/// Filter that keeps only `crop` and brings it back to the size of the video.
+fn zoom([x, y, w, h]: [f64; 4]) -> Result<String> {
+    if !(x >= 0.0 && y >= 0.0 && w >= 0.02 && h >= 0.02 && x + w <= 1.001 && y + h <= 1.001) {
+        bail!("Nothing to zoom in on");
+    }
+    let by = w.max(h);
+    Ok(format!("crop=trunc(iw*{w:.5}/2)*2:trunc(ih*{h:.5}/2)*2:iw*{x:.5}:ih*{y:.5},scale=trunc(iw/{by:.5}/2)*2:trunc(ih/{by:.5}/2)*2:flags=lanczos,setsar=1"))
+}
+
+/// What happened in a clip, as (seconds before its end, event). Written into the file when it was saved.
+pub fn moments(path: &Path) -> Result<Vec<(f32, String)>> {
+    let mut head = Vec::new();
+    fs::File::open(path)?.take(4 << 20).read_to_end(&mut head)?;
+    let Some(at) = head.windows(MOMENTS.len()).position(|w| w == MOMENTS.as_bytes()) else { return Ok(vec![]) };
+    let list = head[at + MOMENTS.len()..].iter().map_while(|b| (b.is_ascii_alphanumeric() || b".=,".contains(b)).then_some(*b as char)).collect::<String>();
+    Ok(list.split(',').filter_map(|m| m.split_once('=')).filter_map(|(t, id)| Some((t.parse().ok()?, id.into()))).collect())
+}
+/// Marks our list in the comment field of an mp4.
+pub const MOMENTS: &str = "clips-moments:";
 
 pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
     let length = e.end - e.start;
@@ -175,7 +198,7 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         bail!("GIFs can be 20 seconds at most. Shorten the selection.");
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let what = if e.gif { "gif" } else if e.slow { "slow" } else if e.vertical { "vertical" } else if e.max_mb.is_some() { "small" } else { "edit" };
+    let what = if e.gif { "gif" } else if e.slow { "slow" } else if e.vertical { "vertical" } else if e.max_mb.is_some() { "small" } else if e.crop.is_some() { "zoom" } else { "edit" };
     let folder = path.parent().context("no folder")?;
     let out = if e.gif {
         let gifs = folder.with_file_name("GIFs");
@@ -184,16 +207,18 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
     } else {
         unused(folder, &format!("{stem} {what}"), "mp4")
     };
+    let zoomed = e.crop.map(zoom).transpose()?;
     let mut c = recorder::ffmpeg();
     c.args(["-ss", &format!("{:.3}", e.start), "-to", &format!("{:.3}", e.end), "-i"]).arg(path);
+    c.args(["-map_metadata", "-1"]); // its moments are at other times now
     if e.gif {
         // Its own color table is what keeps a GIF from looking like one.
-        let speed = if e.slow { "setpts=2*PTS," } else { "" };
+        let speed = zoomed.map_or(String::new(), |z| z + ",") + if e.slow { "setpts=2*PTS," } else { "" };
         c.args(["-vf", &format!("{speed}fps=15,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3")]);
-    } else if e.vertical || e.slow || e.max_mb.is_some() {
+    } else if e.vertical || e.slow || e.max_mb.is_some() || zoomed.is_some() {
         // Edits happen after the game, so quality per megabyte beats GPU speed here.
         c.args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k"]);
-        let mut filters = Vec::new();
+        let mut filters: Vec<String> = zoomed.into_iter().collect();
         let length = if e.slow { length * 2.0 } else { length };
         if e.slow {
             filters.push("setpts=2*PTS".to_string());
@@ -244,12 +269,15 @@ fn has_sound(path: &Path) -> bool {
 }
 
 /// One frame of a clip as a screenshot of the same game.
-pub fn frame(path: &Path, at: f64) -> Result<PathBuf> {
+pub fn frame(path: &Path, at: f64, crop: Option<[f64; 4]>) -> Result<PathBuf> {
     let shots = path.parent().context("no folder")?.with_file_name("Screenshots");
     fs::create_dir_all(&shots)?;
     let out = unused(&shots, &path.file_stem().unwrap_or_default().to_string_lossy(), "png");
     let mut c = recorder::ffmpeg();
     c.args(["-ss", &format!("{:.3}", at.max(0.0)), "-i"]).arg(path).args(["-frames:v", "1"]);
+    if let Some(crop) = crop {
+        c.args(["-vf", &zoom(crop)?]);
+    }
     render(c, out)
 }
 
@@ -282,7 +310,7 @@ fn montage_command(paths: &[PathBuf]) -> Result<Command> {
         pads += &format!("[v{i}][a{i}]");
     }
     c.args(["-filter_complex", &format!("{graph}{pads}concat=n={}:v=1:a=1[v][a]", paths.len()), "-map", "[v]", "-map", "[a]"]);
-    c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]);
+    c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-map_metadata", "-1", "-movflags", "+faststart"]);
     Ok(c)
 }
 
@@ -308,24 +336,31 @@ mod tests {
         c.args(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=6", "-f", "lavfi", "-i", "sine=d=6", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-c:a", "aac"]).arg(&ts);
         recorder::run(c).unwrap();
         let clip = folder.join("Clip.mp4");
-        recorder::remux(|w| std::io::copy(&mut fs::File::open(&ts)?, w).map(drop), &clip).unwrap();
+        recorder::remux(|w| std::io::copy(&mut fs::File::open(&ts)?, w).map(drop), &clip, "4.5=kill,2.25=double").unwrap();
+        assert_eq!(moments(&clip).unwrap(), [(4.5, "kill".to_string()), (2.25, "double".to_string())]);
         assert!((duration(&clip).unwrap() - 6.0).abs() < 0.2);
 
-        let cut = Export { start: 1.5, end: 3.5, vertical: false, mute: false, slow: false, gif: false, max_mb: None };
+        let cut = Export { start: 1.5, end: 3.5, vertical: false, mute: false, slow: false, gif: false, max_mb: None, crop: None };
         let a = export(&clip, &cut).unwrap();
         assert!((duration(&a).unwrap() - 2.0).abs() < 0.15, "{:?}", duration(&a));
+        assert!(moments(&a).unwrap().is_empty(), "a cut has other times");
+        let zoomed = export(&clip, &Export { crop: Some([0.5, 0.25, 0.25, 0.25]), ..cut }).unwrap();
+        let info = recorder::ffmpeg().args(["-loglevel", "info", "-i"]).arg(&zoomed).output().unwrap();
+        assert!(String::from_utf8_lossy(&info.stderr).contains("640x360"), "zoomed in, same size");
+        fs::remove_file(zoomed).unwrap();
+        assert!(export(&clip, &Export { crop: Some([0.9, 0.0, 0.5, 0.5]), ..cut }).is_err());
         let small = export(&clip, &Export { vertical: true, mute: true, max_mb: Some(0.2), ..cut }).unwrap();
         assert!(small.metadata().unwrap().len() < 200_000);
 
         assert!(has_sound(&clip) && !has_sound(&small));
         for path in [&clip, &small] {
-            let slow = export(path, &Export { slow: true, vertical: false, mute: false, max_mb: None, start: 0.0, end: 1.5, gif: false }).unwrap();
+            let slow = export(path, &Export { slow: true, vertical: false, mute: false, max_mb: None, start: 0.0, end: 1.5, gif: false, crop: None }).unwrap();
             assert!((duration(&slow).unwrap() - 3.0).abs() < 0.2, "{:?}", duration(&slow));
             fs::remove_file(slow).unwrap();
         }
-        let gif = export(&clip, &Export { gif: true, vertical: false, mute: false, slow: false, max_mb: None, start: 0.0, end: 1.0 }).unwrap();
+        let gif = export(&clip, &Export { gif: true, vertical: false, mute: false, slow: false, max_mb: None, start: 0.0, end: 1.0, crop: None }).unwrap();
         assert!(gif.ends_with("Game/GIFs/Clip.gif") && gif.metadata().unwrap().len() > 1000);
-        let shot = frame(&clip, 5.95).unwrap();
+        let shot = frame(&clip, 5.95, Some([0.0, 0.0, 0.5, 0.5])).unwrap();
         assert!(shot.ends_with("Game/Screenshots/Clip.png"));
         // One clip with sound, one without, different shapes.
         let joined = render(montage_command(&[clip.clone(), small.clone()]).unwrap(), dir.join("joined.mp4")).unwrap();
