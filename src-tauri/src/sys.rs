@@ -87,10 +87,14 @@ mod win {
     use windows::{
         Wdk::Graphics::Direct3D::{D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL, D3DKMTSetProcessSchedulingPriorityClass},
         Win32::{
-            Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT},
+            Foundation::{COLORREF, CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT},
             Graphics::{
                 Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
-                Gdi::{ClientToScreen, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow},
+                Gdi::{
+                    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteObject,
+                    DrawTextW, FillRect, GetDC, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, OUT_DEFAULT_PRECIS, ReleaseDC,
+                    SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT, UpdateWindow,
+                },
             },
             Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
             System::{
@@ -98,7 +102,11 @@ mod win {
                 Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
                 Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
             },
-            UI::WindowsAndMessaging::{EnumWindows, GetClientRect, GetForegroundWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible},
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MSG,
+                PM_REMOVE, PeekMessageW, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
+            },
         },
         core::{BOOL, PCWSTR, PWSTR, w},
     };
@@ -311,6 +319,60 @@ mod win {
         let _ = unsafe { PlaySoundW(PCWSTR(WAV.as_ptr().cast()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
     }
 
+    /// A small message over the game for two seconds. It takes no clicks and no focus, and no capture sees it.
+    pub fn popup(title: String, text: String) {
+        std::thread::spawn(move || unsafe {
+            let front = GetForegroundWindow();
+            if window_pid(front) == std::process::id() {
+                return; // our own window has already said it
+            }
+            let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTOPRIMARY), &mut m).as_bool() {
+                return;
+            }
+            let screen = m.rcMonitor;
+            let u = |v: i32| v * (screen.bottom - screen.top).max(800) / 1080;
+            let (w, h) = (u(330), u(74));
+            // Left edge, below the middle: free in CS2, VALORANT and LoL.
+            let (x, y) = (screen.left + u(24), screen.top + (screen.bottom - screen.top) * 54 / 100);
+            let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            let Ok(window) = CreateWindowExW(style, w!("STATIC"), None, WS_POPUP, x, y, w, h, None, None, None, None) else { return };
+            let _ = SetLayeredWindowAttributes(window, COLORREF(0), 242, LWA_ALPHA);
+            // Windows before 2004 cannot hide it from clips: then rather no message.
+            if SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE).is_ok() {
+                SetWindowRgn(window, Some(CreateRoundRectRgn(0, 0, w + 1, h + 1, u(20), u(20))), false);
+                let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+                let _ = UpdateWindow(window);
+                let dc = GetDC(Some(window));
+                // Colors are blue, green, red.
+                for (color, right) in [(0x221916, w), (0x1cb8ff, u(5))] {
+                    let brush = CreateSolidBrush(COLORREF(color));
+                    FillRect(dc, &RECT { left: 0, top: 0, right, bottom: h }, brush);
+                    let _ = DeleteObject(brush.into());
+                }
+                SetBkMode(dc, TRANSPARENT);
+                for (line, top, size, weight, color) in [(&title, 13, 20, 700, 0xf8f4f2), (&text, 39, 17, 400, 0xb5a49d)] {
+                    let font = CreateFontW(-u(size), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
+                    let old = SelectObject(dc, font.into());
+                    SetTextColor(dc, COLORREF(color));
+                    let mut area = RECT { left: u(22), top: u(top), right: w - u(14), bottom: h };
+                    DrawTextW(dc, &mut line.encode_utf16().collect::<Vec<_>>(), &mut area, DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    SelectObject(dc, old);
+                    let _ = DeleteObject(font.into());
+                }
+                ReleaseDC(Some(window), dc);
+                for _ in 0..40 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    let mut msg = MSG::default();
+                    while PeekMessageW(&mut msg, Some(window), 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&msg);
+                    }
+                }
+            }
+            let _ = DestroyWindow(window);
+        });
+    }
+
     pub fn steam_dir() -> Option<PathBuf> {
         let mut buf = [0u16; 512];
         let mut len = size_of_val(&buf) as u32;
@@ -399,6 +461,7 @@ mod stub {
         Ok(())
     }
     pub fn beep() {}
+    pub fn popup(_: String, _: String) {}
     pub fn steam_dir() -> Option<PathBuf> {
         None
     }

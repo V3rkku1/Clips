@@ -4,6 +4,7 @@ use crate::{App, recorder, sys};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
@@ -81,6 +82,36 @@ pub fn list(root: &Path) -> Vec<Item> {
     }
     out.sort_by_key(|i| std::cmp::Reverse(i.time));
     out
+}
+
+/// The oldest files to remove so that the library fits `limit`. Only clips and recordings:
+/// the folder may hold videos of someone else. Never favorites, never `newest`.
+fn excess(items: &[Item], limit: u64, favorites: &BTreeSet<PathBuf>, newest: &Path) -> Vec<PathBuf> {
+    let ours: Vec<_> = items.iter().filter(|i| ["Clips", "Recordings", "Screenshots", "GIFs"].contains(&i.kind.as_str())).collect();
+    let mut over = ours.iter().map(|i| i.size).sum::<u64>().saturating_sub(limit);
+    let removable = |i: &&&Item| ["Clips", "Recordings"].contains(&i.kind.as_str()) && !favorites.contains(&i.path) && i.path != newest;
+    // The list has the newest first.
+    let mut out = Vec::new();
+    for i in ours.iter().rev().filter(removable) {
+        if over == 0 {
+            break;
+        }
+        over = over.saturating_sub(i.size);
+        out.push(i.path.clone());
+    }
+    out
+}
+
+/// Keeps the library within the limit from Settings, by way of the recycle bin.
+pub fn tidy(app: &App, newest: &Path) {
+    let cfg = app.cfg.read().unwrap().clone();
+    if cfg.max_gb > 0 {
+        for old in excess(&list(&cfg.folder), cfg.max_gb as u64 * 1_000_000_000, &cfg.favorites, newest) {
+            if let Err(e) = trash::delete(&old) {
+                eprintln!("{}: {e}", old.display());
+            }
+        }
+    }
 }
 
 /// Length from the mp4 header, which `+faststart` puts at the front of the file.
@@ -164,6 +195,9 @@ pub struct Export {
     gif: bool,
     /// Target size, for chat apps with an upload limit.
     max_mb: Option<f64>,
+    /// A new mix: how loud each sound track is, from 0 to 1.
+    #[serde(default)]
+    volumes: Option<Vec<f32>>,
     /// The part of the picture that was zoomed in on: x, y, width, height from 0 to 1.
     #[serde(default)]
     crop: Option<[f64; 4]>,
@@ -178,16 +212,57 @@ fn zoom([x, y, w, h]: [f64; 4]) -> Result<String> {
     Ok(format!("crop=trunc(iw*{w:.5}/2)*2:trunc(ih*{h:.5}/2)*2:iw*{x:.5}:ih*{y:.5},scale=trunc(iw/{by:.5}/2)*2:trunc(ih/{by:.5}/2)*2:flags=lanczos,setsar=1"))
 }
 
-/// What happened in a clip, as (seconds before its end, event). Written into the file when it was saved.
-pub fn moments(path: &Path) -> Result<Vec<(f32, String)>> {
-    let mut head = Vec::new();
-    fs::File::open(path)?.take(4 << 20).read_to_end(&mut head)?;
-    let Some(at) = head.windows(MOMENTS.len()).position(|w| w == MOMENTS.as_bytes()) else { return Ok(vec![]) };
-    let list = head[at + MOMENTS.len()..].iter().map_while(|b| (b.is_ascii_alphanumeric() || b".=,".contains(b)).then_some(*b as char)).collect::<String>();
-    Ok(list.split(',').filter_map(|m| m.split_once('=')).filter_map(|(t, id)| Some((t.parse().ok()?, id.into()))).collect())
+/// What a clip knows about itself, written into its comment field when it was saved.
+#[derive(Serialize)]
+pub struct Details {
+    /// Seconds before the end, and the event.
+    pub moments: Vec<(f32, String)>,
+    /// Names of the sound tracks after the mix.
+    pub tracks: Vec<String>,
 }
-/// Marks our list in the comment field of an mp4.
-pub const MOMENTS: &str = "clips-moments:";
+const MOMENTS: &str = "clips-moments:";
+const TRACKS: &str = "clips-tracks:";
+
+/// ffmpeg options that write the details. The names also go where video editors look for them.
+pub fn labels(tracks: &[String], moments: &str) -> Vec<String> {
+    let mut v = vec!["-metadata".into(), format!("comment={MOMENTS}{moments};{TRACKS}{};", tracks.join("|"))];
+    if !tracks.is_empty() {
+        for (i, name) in std::iter::once("Mix").chain(tracks.iter().map(String::as_str)).enumerate() {
+            v.extend([format!("-metadata:s:a:{i}"), format!("handler_name={name}")]);
+        }
+    }
+    v
+}
+
+pub fn details(path: &Path) -> Result<Details> {
+    let mut head = Vec::new();
+    fs::File::open(path)?.take(16 << 20).read_to_end(&mut head)?;
+    let field = |mark: &str| {
+        let at = head.windows(mark.len()).position(|w| w == mark.as_bytes()).map_or(head.len(), |at| at + mark.len());
+        let end = head[at..].iter().position(|b| *b < b' ' || *b == b';').unwrap_or(0);
+        String::from_utf8_lossy(&head[at..at + end]).into_owned()
+    };
+    Ok(Details {
+        moments: field(MOMENTS).split(',').filter_map(|m| m.split_once('=')).filter_map(|(t, id)| Some((t.parse().ok()?, id.into()))).collect(),
+        tracks: field(TRACKS).split('|').filter(|t| !t.is_empty()).map(Into::into).collect(),
+    })
+}
+
+/// Every sound track as a file of its own, because the window can only play the first one of a video.
+pub fn split_tracks(app: &App, path: &Path) -> Result<Vec<PathBuf>> {
+    let dir = app.cache.join("tracks");
+    let _ = fs::remove_dir_all(&dir); // from the last clip
+    fs::create_dir_all(&dir)?;
+    let id = chrono::Local::now().timestamp_millis();
+    let out: Vec<_> = (1..=details(path)?.tracks.len()).map(|n| dir.join(format!("{id}-{n}.m4a"))).collect();
+    let mut c = recorder::ffmpeg();
+    c.arg("-i").arg(path);
+    for (n, file) in out.iter().enumerate() {
+        c.args(["-map", &format!("0:a:{}", n + 1), "-c", "copy"]).arg(file);
+    }
+    recorder::run(c)?;
+    Ok(out)
+}
 
 pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
     let length = e.end - e.start;
@@ -198,7 +273,7 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         bail!("GIFs can be 20 seconds at most. Shorten the selection.");
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let what = if e.gif { "gif" } else if e.slow { "slow" } else if e.vertical { "vertical" } else if e.max_mb.is_some() { "small" } else if e.crop.is_some() { "zoom" } else { "edit" };
+    let what = if e.gif { "gif" } else if e.slow { "slow" } else if e.vertical { "vertical" } else if e.max_mb.is_some() { "small" } else if e.crop.is_some() { "zoom" } else if e.volumes.is_some() { "mix" } else { "edit" };
     let folder = path.parent().context("no folder")?;
     let out = if e.gif {
         let gifs = folder.with_file_name("GIFs");
@@ -211,6 +286,17 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
     let mut c = recorder::ffmpeg();
     c.args(["-ss", &format!("{:.3}", e.start), "-to", &format!("{:.3}", e.end), "-i"]).arg(path);
     c.args(["-map_metadata", "-1"]); // its moments are at other times now
+    let sound = !e.mute && !e.gif;
+    let slow_sound = e.slow && sound && has_sound(path);
+    let remix = e.volumes.as_ref().filter(|v| sound && !v.is_empty());
+    if let Some(volumes) = remix {
+        let each: String = volumes.iter().enumerate().map(|(i, v)| format!("[0:a:{}]volume={:.2}[a{i}];", i + 1, v.clamp(0.0, 2.0))).collect();
+        let all: String = (0..volumes.len()).map(|i| format!("[a{i}]")).collect();
+        let slow = if slow_sound { ",atempo=0.5" } else { "" };
+        c.args(["-filter_complex", &format!("{each}{all}amix=inputs={}:normalize=0{slow}[a]", volumes.len()), "-map", "0:v:0", "-map", "[a]"]);
+    } else if slow_sound {
+        c.args(["-af", "atempo=0.5"]);
+    }
     if e.gif {
         // Its own color table is what keeps a GIF from looking like one.
         let speed = zoomed.map_or(String::new(), |z| z + ",") + if e.slow { "setpts=2*PTS," } else { "" };
@@ -222,9 +308,6 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         let length = if e.slow { length * 2.0 } else { length };
         if e.slow {
             filters.push("setpts=2*PTS".to_string());
-            if !e.mute && has_sound(path) {
-                c.args(["-af", "atempo=0.5"]);
-            }
         }
         if e.vertical {
             filters.push("crop=trunc(ih*9/32)*2:ih".to_string());
@@ -240,7 +323,15 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         c.args(["-vf", &filters.join(",")]);
     } else {
         // Copying keeps quality and takes no time; the mp4 edit list hides frames before the cut.
-        c.args(["-c", "copy"]);
+        c.args(["-c:v", "copy"]);
+        if remix.is_some() {
+            c.args(["-c:a", "aac", "-b:a", "192k"]);
+        } else {
+            c.args(["-map", "0:v:0", "-c:a", "copy"]);
+            if sound {
+                c.args(["-map", "0:a?"]).args(labels(&details(path)?.tracks, ""));
+            }
+        }
     }
     if e.mute || e.gif {
         c.arg("-an");
@@ -325,6 +416,16 @@ mod tests {
         assert_eq!(clean(".."), "");
     }
 
+    #[test]
+    fn only_old_clips_make_room() {
+        let item = |kind: &str, n: u64| Item { path: format!("{kind}{n}").into(), name: String::new(), game: String::new(), kind: kind.into(), size: 10, time: n, seconds: None };
+        let items = [item("Clips", 9), item("Recordings", 8), item("Films", 7), item("Screenshots", 6), item("Clips", 5), item("Clips", 4), item("Clips", 3)];
+        let gone = |limit| excess(&items, limit, &[PathBuf::from("Clips4")].into(), Path::new("Clips9"));
+        assert!(gone(60).is_empty());
+        assert_eq!(gone(45), [PathBuf::from("Clips3"), "Clips5".into()]);
+        assert_eq!(gone(0), [PathBuf::from("Clips3"), "Clips5".into(), "Recordings8".into()]);
+    }
+
     /// Runs the real ffmpeg: capture stream in, clip out, edits out of that.
     #[test]
     fn clip_and_edit_round_trip() {
@@ -333,32 +434,48 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let ts = dir.join("in.ts");
         let mut c = recorder::ffmpeg();
-        c.args(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=6", "-f", "lavfi", "-i", "sine=d=6", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-c:a", "aac"]).arg(&ts);
+        c.args(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=6", "-f", "lavfi", "-i", "sine=d=6", "-f", "lavfi", "-i", "sine=f=900:d=6"]);
+        c.args(["-map", "0", "-map", "1", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-c:a", "aac"]).arg(&ts);
         recorder::run(c).unwrap();
         let clip = folder.join("Clip.mp4");
-        recorder::remux(|w| std::io::copy(&mut fs::File::open(&ts)?, w).map(drop), &clip, "4.5=kill,2.25=double").unwrap();
-        assert_eq!(moments(&clip).unwrap(), [(4.5, "kill".to_string()), (2.25, "double".to_string())]);
+        let names = ["Game", "Müsic"].map(String::from);
+        recorder::remux(|w| std::io::copy(&mut fs::File::open(&ts)?, w).map(drop), &clip, &labels(&names, "4.5=kill,2.25=double")).unwrap();
+        assert_eq!(details(&clip).unwrap().tracks, names);
+        assert_eq!(details(&clip).unwrap().moments, [(4.5, "kill".to_string()), (2.25, "double".to_string())]);
         assert!((duration(&clip).unwrap() - 6.0).abs() < 0.2);
 
-        let cut = Export { start: 1.5, end: 3.5, vertical: false, mute: false, slow: false, gif: false, max_mb: None, crop: None };
-        let a = export(&clip, &cut).unwrap();
+        let cut = || Export { start: 1.5, end: 3.5, vertical: false, mute: false, slow: false, gif: false, max_mb: None, volumes: None, crop: None };
+        let a = export(&clip, &cut()).unwrap();
         assert!((duration(&a).unwrap() - 2.0).abs() < 0.15, "{:?}", duration(&a));
-        assert!(moments(&a).unwrap().is_empty(), "a cut has other times");
-        let zoomed = export(&clip, &Export { crop: Some([0.5, 0.25, 0.25, 0.25]), ..cut }).unwrap();
+        let kept = details(&a).unwrap();
+        assert!(kept.moments.is_empty() && kept.tracks == names, "a cut has other times and the same sounds");
+        // The second sound alone, at normal speed and slow. Loudness of the first one says if it is gone.
+        for slow in [false, true] {
+            let remix = export(&clip, &Export { volumes: Some(vec![0.0, 1.0]), slow, ..cut() }).unwrap();
+            let mut c = recorder::ffmpeg();
+            c.args(["-loglevel", "info", "-i"]).arg(&remix).args(["-af", "bandpass=f=900:w=20,volumedetect", "-f", "null", "-"]);
+            let heard = String::from_utf8_lossy(&c.output().unwrap().stderr).into_owned();
+            let mean: f32 = heard.split("mean_volume: ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+            assert!(slow || mean > -30.0, "{mean} dB");
+            assert_eq!(heard.matches("Audio: aac").count(), 1);
+            assert!((duration(&remix).unwrap() - if slow { 4.0 } else { 2.0 }).abs() < 0.2);
+            fs::remove_file(remix).unwrap();
+        }
+        let zoomed = export(&clip, &Export { crop: Some([0.5, 0.25, 0.25, 0.25]), ..cut() }).unwrap();
         let info = recorder::ffmpeg().args(["-loglevel", "info", "-i"]).arg(&zoomed).output().unwrap();
         assert!(String::from_utf8_lossy(&info.stderr).contains("640x360"), "zoomed in, same size");
         fs::remove_file(zoomed).unwrap();
-        assert!(export(&clip, &Export { crop: Some([0.9, 0.0, 0.5, 0.5]), ..cut }).is_err());
-        let small = export(&clip, &Export { vertical: true, mute: true, max_mb: Some(0.2), ..cut }).unwrap();
+        assert!(export(&clip, &Export { crop: Some([0.9, 0.0, 0.5, 0.5]), ..cut() }).is_err());
+        let small = export(&clip, &Export { vertical: true, mute: true, max_mb: Some(0.2), ..cut() }).unwrap();
         assert!(small.metadata().unwrap().len() < 200_000);
 
         assert!(has_sound(&clip) && !has_sound(&small));
         for path in [&clip, &small] {
-            let slow = export(path, &Export { slow: true, vertical: false, mute: false, max_mb: None, start: 0.0, end: 1.5, gif: false, crop: None }).unwrap();
+            let slow = export(path, &Export { slow: true, vertical: false, mute: false, max_mb: None, start: 0.0, end: 1.5, gif: false, volumes: None, crop: None }).unwrap();
             assert!((duration(&slow).unwrap() - 3.0).abs() < 0.2, "{:?}", duration(&slow));
             fs::remove_file(slow).unwrap();
         }
-        let gif = export(&clip, &Export { gif: true, vertical: false, mute: false, slow: false, max_mb: None, start: 0.0, end: 1.0, crop: None }).unwrap();
+        let gif = export(&clip, &Export { gif: true, vertical: false, mute: false, slow: false, max_mb: None, start: 0.0, end: 1.0, volumes: None, crop: None }).unwrap();
         assert!(gif.ends_with("Game/GIFs/Clip.gif") && gif.metadata().unwrap().len() > 1000);
         let shot = frame(&clip, 5.95, Some([0.0, 0.0, 0.5, 0.5])).unwrap();
         assert!(shot.ends_with("Game/Screenshots/Clip.png"));

@@ -11,6 +11,7 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 - **Your own hotkeys** for clip, long clip (Shift+F8, last minute), screenshot and recording
 - **Screenshots** (F9) and full **recordings** (F10)
 - **Library**: search, favorites, rename, copy to clipboard
+- **Sound afterwards**: game, microphone and every app are tracks of their own
 - **Editing**: trim, montage of several clips, slow motion, GIF, vertical 9:16, under 10 MB, save a frame
 
 ## Install

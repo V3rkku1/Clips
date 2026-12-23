@@ -16,7 +16,10 @@ pub struct Config {
     /// Length of the second, longer clip key.
     pub long_seconds: u32,
     pub fps: u32,
+    /// 0: whatever the game runs at.
     pub height: u32,
+    /// Smaller files, which not every program can play.
+    pub hevc: bool,
     /// Bits per pixel multiplier: 0 low, 1 standard, 2 high.
     pub quality: u8,
     /// Scale any game resolution to fill 16:9.
@@ -45,6 +48,10 @@ pub struct Config {
     /// User-added games: lowercase exe name to display name.
     pub games: BTreeMap<String, String>,
     pub sound: bool,
+    /// Short message over the game when something was saved.
+    pub popup: bool,
+    /// Library limit in GB, 0 for none.
+    pub max_gb: u32,
     pub autostart: bool,
     pub favorites: BTreeSet<PathBuf>,
 }
@@ -74,7 +81,8 @@ impl Default for Config {
             seconds: 15,
             long_seconds: 60,
             fps: 60,
-            height: 1080,
+            height: 0,
+            hevc: false,
             quality: 1,
             stretch: true,
             aspect: "auto".into(),
@@ -97,6 +105,8 @@ impl Default for Config {
             hotkeys: Hotkeys::default(),
             games: BTreeMap::new(),
             sound: true,
+            popup: true,
+            max_gb: 0,
             autostart: false,
             favorites: BTreeSet::new(),
         }
@@ -111,7 +121,9 @@ impl Config {
         self.before = self.before.clamp(3, 120);
         self.after = self.after.clamp(0, 30);
         self.fps = self.fps.clamp(15, 120);
-        self.height = self.height.clamp(420, 2160);
+        if self.height > 0 {
+            self.height = self.height.clamp(420, 2160);
+        }
         self.quality = self.quality.min(2);
         self
     }
@@ -123,8 +135,9 @@ impl Config {
         self.seconds.max(long).max(if self.cs2_on || self.valorant_on || self.lol_on { auto } else { 0 })
     }
 
-    pub fn bitrate(&self) -> u64 {
-        let pixels = (self.height * self.height * 16 / 9) as f64;
+    /// For H.264 at this height.
+    pub fn bitrate(&self, height: u32) -> u64 {
+        let pixels = (height * height * 16 / 9) as f64;
         // Motion between frames shrinks as fps rises, so bitrate grows slower than linearly.
         let fps = 60.0 * (self.fps as f64 / 60.0).powf(0.7);
         (pixels * fps * [0.08, 0.16, 0.25][self.quality as usize]) as u64

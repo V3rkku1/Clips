@@ -59,19 +59,8 @@ pub fn start(app: Arc<App>) {
     {
         let app = app.clone();
         thread::spawn(move || {
-            let mut failures = 0;
             loop {
-                match valorant_watch(&app, &tx) {
-                    Ok(()) => failures = 0,
-                    Err(e) => {
-                        // Alt-tabbing can end a capture. Only a lasting problem is worth a message.
-                        eprintln!("valorant: {e:#}");
-                        failures += 1;
-                        if failures == 5 {
-                            app.error("VALORANT auto clips cannot see the screen. Set VALORANT to Windowed Fullscreen and restart Clips.".into());
-                        }
-                    }
-                }
+                let _ = valorant_watch(&app, &tx); // only fails when Clips closes
                 thread::sleep(Duration::from_secs(2));
             }
         });
@@ -335,48 +324,25 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
 
 // ---------- VALORANT ----------
 
+pub fn valorant_on(app: &App) -> bool {
+    let cfg = app.cfg.read().unwrap();
+    let playing = app.game.lock().unwrap().as_ref().is_some_and(|g| g.name == "VALORANT");
+    cfg.enabled && cfg.valorant_on && playing
+}
+
 fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
-    let active = || {
-        let cfg = app.cfg.read().unwrap();
-        let playing = app.game.lock().unwrap().as_ref().is_some_and(|g| g.name == "VALORANT");
-        cfg.enabled && cfg.valorant_on && playing
-    };
-    if !active() {
-        return Ok(());
-    }
     let game = app.game.lock().unwrap().clone();
-    let Some(screen) = sys::source(game.as_ref()) else { return Ok(()) };
-    // The kill feed sits in the upper right corner. It scales with the height of the game.
-    let mut area = screen.clone();
-    area.w = recorder::even(screen.h as f64 * 0.64).min(screen.w);
-    area.x += screen.w - area.w;
-    area.y += screen.h / 20;
-    area.h = recorder::even(screen.h as f64 * 0.35);
-    let h = killfeed::HEIGHT as u32;
-    let w = recorder::even(h as f64 * area.w as f64 / area.h as f64);
-    let mut child = recorder::watch_area(&area, w, h)?;
-    let mut out = child.stdout.take().unwrap();
-    let mut frame = vec![0; (w * h * 3) as usize];
     let mut feed = Feed::default();
     let mut round = Round::default();
-    let mut frames = 0u32;
-    let result = loop {
-        if let Err(e) = out.read_exact(&mut frame) {
-            break Err(e.into());
-        }
-        if !active() {
-            break Ok(());
-        }
-        frames += 1;
-        // Moved to another monitor or changed resolution: start over with the new area.
-        if frames % 20 == 0 && sys::source(game.as_ref()).is_some_and(|s| s != screen) {
-            break Ok(());
-        }
+    while valorant_on(app) {
+        // The recorder sends four pictures a second.
+        thread::sleep(Duration::from_millis(50));
+        let Some(frame) = app.feed.lock().unwrap().take() else { continue };
         // Behind another window this would read a stream or a video, not the game.
         if !game.as_ref().is_some_and(sys::in_front) {
             continue;
         }
-        for kill in feed.update(&killfeed::own_rows(&frame, w as usize), Instant::now()) {
+        for kill in feed.update(&killfeed::own_rows(&frame.rgb, frame.width), Instant::now()) {
             // No answer means clip: better one too many.
             let live = valorant_match().unwrap_or_default();
             let cfg = app.cfg.read().unwrap().clone();
@@ -389,10 +355,8 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
                 events.into_iter().filter(|e| cfg.valorant.contains(*e)).try_for_each(|id| tx.send(Event { id, weapon: None }))?;
             }
         }
-    };
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+    }
+    Ok(())
 }
 
 /// Asks a Riot program on this PC.

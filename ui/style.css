@@ -218,6 +218,13 @@ dialog[open] { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) 280
 .actions svg { color: var(--dim); }
 #v-fav.on svg { color: var(--tape); fill: currentColor; }
 #v-delete:hover, #v-delete:hover svg { color: var(--red); }
+#v-tracks { display: grid; gap: 4px; }
+#v-tracks:empty { display: none; }
+#v-tracks label { display: flex; align-items: center; gap: 8px; }
+#v-tracks span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#v-tracks .slide input[type=range] { width: 88px; }
+#v-tracks .slide { gap: 4px; }
+#v-tracks output { width: 42px; font-size: 12px; color: var(--dim); }
 .export { margin-top: auto; display: grid; gap: 8px; }
 .export small { font-weight: 500; color: var(--dim); margin-left: 4px; font-variant-numeric: tabular-nums; }
 .export > * { padding-block: 10px; }

@@ -2,9 +2,17 @@
 //! the game puts a yellow frame around your portrait, on the left when you kill, on the right when you die.
 //! The numbers were tuned on some 700 frames of real matches, scaled so that the game is 720 px high.
 
+use crate::recorder::even;
+
 /// Height of the part of the screen to look at, 35% of 720.
 pub const HEIGHT: usize = 252;
 const ROW: usize = 22;
+
+/// The part of a `w` x `h` game that holds the feed as x, y, width, height, and how wide to scale it for `own_rows`.
+pub fn area(w: u32, h: u32) -> ([u32; 4], u32) {
+    let (aw, ah) = (even(h as f64 * 0.64).min(w), even(h as f64 * 0.35));
+    ([w - aw, h / 20, aw, ah], even(HEIGHT as f64 * aw as f64 / ah as f64))
+}
 /// Gap between the feed and the edge of the screen.
 const MARGIN: usize = 11;
 const PORTRAIT: usize = 44;

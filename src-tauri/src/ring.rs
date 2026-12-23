@@ -47,6 +47,8 @@ pub struct Ring {
     /// Directory for chunks when the buffer is too big for memory.
     pub spill: Option<PathBuf>,
     serial: u64,
+    /// Names of the sound tracks after the mix.
+    pub tracks: Vec<String>,
     pub recording: Option<File>,
     pub recording_error: Option<io::Error>,
 }
@@ -130,6 +132,11 @@ impl Ring {
         self.end_session(Instant::now());
         self.chunks.clear();
         self.tables.clear();
+    }
+
+    /// The stream type of the video, first in ffmpeg's program table.
+    pub fn hevc(&self) -> bool {
+        self.tables.get(PACKET + 17) == Some(&0x24)
     }
 
     /// How far back a clip can reach right now.

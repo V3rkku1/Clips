@@ -8,6 +8,15 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.5**
+- Separate sound tracks: turn Discord, music or your microphone down or off after recording, in the player
+- "Clip saved" message over the game, which clips do not show. Works in windowed and borderless mode
+- Library limit: the oldest clips move to the Recycle Bin, never favorites. Off until you set it
+- Resolution "Match game": untouched pixels, less work for the GPU. New default, older installs choose it in Settings
+- VALORANT auto clips no longer need a second screen capture
+- Slows down to 10 frames a second after the game was in the background for 30 seconds
+- HEVC as an option: about 30% smaller files
+
 **New in 0.4**
 - Player: real full screen with controls that hide by themselves (F or double-click)
 - Zoom up to 800% with the mouse wheel, drag to look around, and save the clip or a frame zoomed in

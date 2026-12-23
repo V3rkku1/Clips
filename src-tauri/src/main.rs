@@ -30,6 +30,12 @@ use tauri::{
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+/// The part of the screen with VALORANT's kill feed, RGB.
+pub struct Picture {
+    pub width: usize,
+    pub rgb: Vec<u8>,
+}
+
 pub struct App {
     pub handle: AppHandle,
     pub cache: PathBuf,
@@ -43,6 +49,8 @@ pub struct App {
     pub map: Mutex<Option<String>>,
     /// Kills and other events the games reported lately, shown on the replay strip.
     pub marks: Mutex<VecDeque<(Instant, String)>>,
+    /// Newest picture of the kill feed, until someone has looked at it.
+    pub feed: Mutex<Option<Picture>>,
 }
 
 impl App {
@@ -92,14 +100,28 @@ impl App {
 
     /// Tells the player (sound) and the window (event) how a capture went.
     pub fn emit_saved(&self, result: &Result<PathBuf>) {
-        match result {
+        let (sound, popup) = { let c = self.cfg.read().unwrap(); (c.sound, c.popup) };
+        let (title, text) = match result {
             Ok(path) => {
-                if self.cfg.read().unwrap().sound {
+                if sound {
                     sys::beep();
                 }
                 let _ = self.handle.emit("saved", path);
+                let kind = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy();
+                // The date and time at the end say nothing right now.
+                let name = path.file_stem().unwrap_or_default().to_string_lossy().rsplitn(3, ' ').last().unwrap_or("").to_string();
+                (format!("{} saved", kind.trim_end_matches('s')), name)
             }
-            Err(e) => self.error(format!("{e:#}")),
+            Err(e) => {
+                self.error(format!("{e:#}"));
+                ("Not saved".into(), format!("{e:#}"))
+            }
+        };
+        if popup {
+            sys::popup(title, text);
+        }
+        if let Ok(path) = result {
+            library::tidy(self, path);
         }
     }
 }
@@ -191,6 +213,7 @@ fn allow_folder(app: &App, cfg: &Config) {
     let _ = std::fs::create_dir_all(&cfg.folder);
     let _ = scope.allow_directory(&cfg.folder, true);
     let _ = scope.allow_directory(app.cache.join("thumbs"), true);
+    let _ = scope.allow_directory(app.cache.join("tracks"), true);
 }
 
 fn bind_hotkeys(app: &Arc<App>, cfg: &Config) -> Reply<()> {
@@ -257,8 +280,13 @@ fn save_frame(app: Shared, path: PathBuf, at: f64, crop: Option<[f64; 4]>) -> Re
 }
 
 #[tauri::command(async)]
-fn moments(app: Shared, path: PathBuf) -> Reply<Vec<(f32, String)>> {
-    library::owned(&app, &path).and_then(|p| library::moments(&p)).map_err(text)
+fn details(app: Shared, path: PathBuf) -> Reply<library::Details> {
+    library::owned(&app, &path).and_then(|p| library::details(&p)).map_err(text)
+}
+
+#[tauri::command(async)]
+fn split_tracks(app: Shared, path: PathBuf) -> Reply<Vec<PathBuf>> {
+    library::owned(&app, &path).and_then(|p| library::split_tracks(&app, &p)).map_err(text)
 }
 
 #[tauri::command(async)]
@@ -348,6 +376,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         recording: Default::default(),
         map: Default::default(),
         marks: Default::default(),
+        feed: Default::default(),
     });
     app.manage(shared.clone());
     allow_folder(&shared, &cfg);
@@ -400,7 +429,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, clip_last, buffer, ready, save_frame, moments, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
+            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")

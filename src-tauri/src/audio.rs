@@ -39,14 +39,20 @@ impl Queue {
         }
     }
 
-    fn mix_into(&mut self, out: &mut [f32], gain: f32) {
+    /// `out` holds frames of `1 + tracks` stereo pairs: the mix, then `track` counted from 1.
+    fn mix_into(&mut self, out: &mut [f32], gain: f32, tracks: usize, track: Option<usize>) {
         if !self.primed && self.samples.len() < CUSHION {
             return;
         }
-        let n = self.samples.len().min(out.len());
-        self.primed = n == out.len();
-        for (o, s) in out.iter_mut().zip(self.samples.drain(..n)) {
-            *o += s * gain;
+        let pairs = 1 + tracks;
+        let n = self.samples.len().min(out.len() / pairs);
+        self.primed = n == out.len() / pairs;
+        for (i, s) in self.samples.drain(..n).enumerate() {
+            let frame = i / 2 * 2 * pairs;
+            out[frame + i % 2] += s * gain;
+            if let Some(t) = track {
+                out[frame + t * 2 + i % 2] += s * gain;
+            }
         }
     }
 }
@@ -54,6 +60,7 @@ impl Queue {
 pub struct Source {
     input: Input,
     gain: f32,
+    name: String,
     pub queue: Arc<Mutex<Queue>>,
     stop: Arc<AtomicBool>,
 }
@@ -64,34 +71,71 @@ impl Drop for Source {
     }
 }
 
-fn wanted(cfg: &Config, game_pid: Option<u32>, procs: &[(u32, u32, String)]) -> Vec<(Input, f32)> {
+/// More sounds than this share the last track.
+const MAX_TRACKS: usize = 6;
+
+fn app_name(exe: &str) -> String {
+    let name = exe.trim_end_matches(".exe");
+    let first = name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string());
+    first + name.chars().skip(1).collect::<String>().replace(['|', ';'], " ").as_str()
+}
+
+/// Sounds that get a track of their own next to the mix. None when there is only one: that is the mix.
+pub fn tracks(cfg: &Config) -> Vec<String> {
     let mut v = Vec::new();
     if cfg.all_audio {
+        v.push("Everything".to_string());
+    } else if cfg.game_volume > 0.0 {
+        v.push("Game".into());
+    }
+    if cfg.mic && cfg.mic_volume > 0.0 {
+        v.push("Microphone".into());
+    }
+    if !cfg.all_audio {
+        v.extend(cfg.apps.iter().filter(|a| *a.1 > 0.0).map(|a| app_name(a.0)));
+    }
+    v.truncate(MAX_TRACKS);
+    if v.len() < 2 { vec![] } else { v }
+}
+
+struct Wanted {
+    input: Input,
+    gain: f32,
+    /// Name of its track.
+    name: String,
+}
+
+fn wanted(cfg: &Config, game_pid: Option<u32>, procs: &[(u32, u32, String)]) -> Vec<Wanted> {
+    let mut v = Vec::new();
+    let mut add = |input, gain, name: &str| v.push(Wanted { input, gain, name: name.into() });
+    if cfg.all_audio {
         // Everything but ourselves, so the "clip saved" sound stays out of clips.
-        v.push((Input::Process { pid: std::process::id(), include: false }, 1.0));
+        add(Input::Process { pid: std::process::id(), include: false }, 1.0, "Everything");
     } else {
-        v.extend(game_pid.map(|pid| (Input::Process { pid, include: true }, cfg.game_volume)));
+        if let Some(pid) = game_pid {
+            add(Input::Process { pid, include: true }, cfg.game_volume, "Game");
+        }
         for (exe, gain) in &cfg.apps {
             // Only top-level instances: child processes are captured with their parent.
             let roots = procs.iter().filter(|p| p.2 == *exe && !procs.iter().any(|q| q.0 == p.1 && q.2 == *exe));
-            v.extend(roots.filter(|p| Some(p.0) != game_pid).map(|p| (Input::Process { pid: p.0, include: true }, *gain)));
+            roots.filter(|p| Some(p.0) != game_pid).for_each(|p| add(Input::Process { pid: p.0, include: true }, *gain, &app_name(exe)));
         }
     }
     if cfg.mic {
-        v.push((Input::Mic(cfg.mic_device.clone()), cfg.mic_volume));
+        add(Input::Mic(cfg.mic_device.clone()), cfg.mic_volume, "Microphone");
     }
-    v.retain(|x| x.1 > 0.0);
+    v.retain(|x| x.gain > 0.0);
     v
 }
 
-fn reconcile(sources: &mut Vec<Source>, wanted: Vec<(Input, f32)>) {
-    sources.retain(|s| wanted.iter().any(|w| w.0 == s.input));
-    for (input, gain) in wanted {
+fn reconcile(sources: &mut Vec<Source>, wanted: Vec<Wanted>) {
+    sources.retain(|s| wanted.iter().any(|w| w.input == s.input));
+    for Wanted { input, gain, name } in wanted {
         if let Some(s) = sources.iter_mut().find(|s| s.input == input) {
             s.gain = gain;
             continue;
         }
-        let s = Source { input, gain, queue: Default::default(), stop: Default::default() };
+        let s = Source { input, gain, name, queue: Default::default(), stop: Default::default() };
         let (input, queue, stop) = (s.input.clone(), s.queue.clone(), s.stop.clone());
         thread::spawn(move || {
             // A device can vanish and return (USB mic, app restart): keep trying.
@@ -106,8 +150,8 @@ fn reconcile(sources: &mut Vec<Source>, wanted: Vec<(Input, f32)>) {
     }
 }
 
-/// Feeds ffmpeg until the pipe closes. Sample 0 is played at `t0`.
-pub fn start(app: Arc<App>, mut pipe: ChildStdin, t0: Instant) {
+/// Feeds ffmpeg until the pipe closes: the mix, then each of `tracks`, interleaved. Sample 0 is played at `t0`.
+pub fn start(app: Arc<App>, mut pipe: ChildStdin, t0: Instant, tracks: Vec<String>) {
     thread::spawn(move || {
         let mut sources = Vec::new();
         let mut written = 0;
@@ -122,10 +166,12 @@ pub fn start(app: Arc<App>, mut pipe: ChildStdin, t0: Instant) {
             }
             // The wall clock decides how much sound is due, silence included, so audio never drifts.
             let due = t0.elapsed().as_micros() as u64 * RATE / 1_000_000;
-            let mut mix = vec![0f32; ((due - written) * 2) as usize];
+            let mut mix = vec![0f32; ((due - written) * 2) as usize * (1 + tracks.len())];
             written = due;
             for s in &sources {
-                s.queue.lock().unwrap().mix_into(&mut mix, s.gain);
+                // Sounds beyond the last track share it.
+                let track = (!tracks.is_empty()).then(|| tracks.iter().position(|t| *t == s.name).unwrap_or(tracks.len() - 1) + 1);
+                s.queue.lock().unwrap().mix_into(&mut mix, s.gain, tracks.len(), track);
             }
             let pcm: Vec<u8> = mix.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
             if pipe.write_all(&pcm).is_err() {
@@ -145,12 +191,16 @@ mod tests {
         let mut q = Queue::default();
         let mut out = vec![0.0; 100];
         q.push(std::iter::repeat_n(0.5, 100));
-        q.mix_into(&mut out, 1.0);
+        q.mix_into(&mut out, 1.0, 0, None);
         assert_eq!(out[0], 0.0, "waits for the cushion");
         q.push(std::iter::repeat_n(0.5, CUSHION));
-        q.mix_into(&mut out, 0.5);
-        q.mix_into(&mut out, 0.5);
+        q.mix_into(&mut out, 0.5, 0, None);
+        q.mix_into(&mut out, 0.5, 0, None);
         assert_eq!(out[99], 0.5);
+        // The mix and the second of two tracks, not the first.
+        let mut out = vec![0.0; 12];
+        q.mix_into(&mut out, 1.0, 2, Some(2));
+        assert_eq!(out, [0.5, 0.5, 0.0, 0.0, 0.5, 0.5].repeat(2));
         q.push(std::iter::repeat_n(0.5, MAX_QUEUE * 2));
         assert_eq!(q.samples.len(), CUSHION);
     }
@@ -160,13 +210,15 @@ mod tests {
         let mut cfg = Config { mic: true, ..Default::default() };
         cfg.apps = [("discord.exe".into(), 0.8), ("spotify.exe".into(), 0.0)].into();
         let procs = [(10, 1, "discord.exe".into()), (11, 10, "discord.exe".into()), (20, 1, "spotify.exe".into())];
-        let w = wanted(&cfg, Some(5), &procs);
+        assert_eq!(tracks(&cfg), ["Game", "Microphone", "Discord"]);
+        assert!(tracks(&Config::default()).is_empty(), "only the game: the mix is enough");
+        let w: Vec<_> = wanted(&cfg, Some(5), &procs).into_iter().map(|w| (w.input, w.gain, w.name)).collect();
         assert_eq!(
             w,
             vec![
-                (Input::Process { pid: 5, include: true }, 1.0),
-                (Input::Process { pid: 10, include: true }, 0.8),
-                (Input::Mic(String::new()), 1.0)
+                (Input::Process { pid: 5, include: true }, 1.0, "Game".into()),
+                (Input::Process { pid: 10, include: true }, 0.8, "Discord".into()),
+                (Input::Mic(String::new()), 1.0, "Microphone".into())
             ]
         );
     }

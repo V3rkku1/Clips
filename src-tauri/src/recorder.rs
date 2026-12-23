@@ -1,10 +1,11 @@
 //! Drives ffmpeg: GPU screen capture and encode into the replay ring, clips and screenshots out of it.
-use crate::{App, audio, config::Config, library, sys};
+use crate::{App, Picture, audio, autoclip, config::Config, killfeed, library, sys};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -40,20 +41,32 @@ struct Spec {
     fps: u32,
     bitrate: u64,
     cursor: bool,
+    hevc: bool,
+    /// Sounds with a track of their own.
+    tracks: Vec<String>,
+    /// Also look at VALORANT's kill feed.
+    feed: bool,
+    /// The game has been in the background for a while: a few frames a second will do.
+    away: bool,
 }
 
 impl Spec {
-    /// What decides which encoder works: the GPU, and whether the picture has to be scaled.
-    fn kind(&self) -> (u32, bool) {
-        (self.src.vendor, (self.src.w, self.src.h) != (self.w, self.h))
+    /// What decides which encoder works: the GPU, the format, and whether the picture has to be scaled.
+    fn kind(&self) -> (u32, bool, bool) {
+        (self.src.vendor, self.hevc, (self.src.w, self.src.h) != (self.w, self.h))
     }
 }
+
+/// How long the game may be behind other windows before the capture slows down.
+const AWAY: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Clone, Default, PartialEq)]
 pub struct Status {
     pub game: Option<String>,
     pub buffering: bool,
     pub encoder: String,
+    /// Lines in the clips.
+    pub height: u32,
     pub gpu: bool,
     pub recording: bool,
     pub error: Option<String>,
@@ -73,20 +86,35 @@ const NVENC: Encoder = Encoder { name: "h264_nvenc", gpu: true, qsv: false, rgb:
 const AMF: Encoder = Encoder { name: "h264_amf", gpu: true, qsv: false, rgb: false, args: &["-usage", "transcoding", "-quality", "quality", "-rc", "vbr_peak"] };
 const QSV: Encoder = Encoder { name: "h264_qsv", gpu: true, qsv: true, rgb: false, args: &["-preset", "faster"] };
 const MF: Encoder = Encoder { name: "h264_mf", gpu: true, qsv: false, rgb: false, args: &["-hw_encoding", "1"] };
+const HEVC_NVENC: Encoder = Encoder { name: "hevc_nvenc", ..NVENC };
+const HEVC_AMF: Encoder = Encoder { name: "hevc_amf", ..AMF };
+const HEVC_QSV: Encoder = Encoder { name: "hevc_qsv", ..QSV };
+const HEVC_MF: Encoder = Encoder { name: "hevc_mf", ..MF };
 const X264: Encoder = Encoder { name: "libx264", gpu: false, qsv: false, rgb: false, args: &["-preset", "superfast"] };
 
 /// Set when Direct3D capture does not work at all (no usable GPU): capture through plain Windows calls.
 static NO_D3D: AtomicBool = AtomicBool::new(false);
+/// Set when the GPU only works without reading the kill feed. Encoding on the CPU would cost the player frames.
+static NO_FEED: AtomicBool = AtomicBool::new(false);
 
 /// Best first. The capture GPU has to do the encoding, so its vendor decides.
-fn encoders(vendor: u32) -> Vec<Encoder> {
-    match vendor {
+fn encoders(vendor: u32, hevc: bool) -> Vec<Encoder> {
+    let mut list = match vendor {
+        _ if !hevc => vec![],
+        0x10de => vec![Encoder { rgb: true, ..HEVC_NVENC }, HEVC_NVENC, HEVC_MF],
+        0x1002 => vec![Encoder { rgb: true, ..HEVC_AMF }, HEVC_AMF, HEVC_MF],
+        0x8086 => vec![HEVC_QSV, HEVC_MF],
+        _ => vec![HEVC_MF],
+    };
+    // H.264 also stands in where the GPU cannot make HEVC.
+    list.extend(match vendor {
         // The second X264 runs with NO_D3D.
         0x10de => vec![Encoder { rgb: true, ..NVENC }, NVENC, MF, X264, X264],
         0x1002 => vec![Encoder { rgb: true, ..AMF }, AMF, MF, X264, X264],
         0x8086 => vec![QSV, MF, X264, X264],
         _ => vec![MF, X264, X264],
-    }
+    });
+    list
 }
 
 pub fn even(v: f64) -> u32 {
@@ -107,7 +135,15 @@ fn cut_bars(mut src: Source, aspect: &str) -> Source {
 fn spec(cfg: &Config, src: Source) -> Spec {
     let src = cut_bars(src, &cfg.aspect);
     let ratio = if cfg.stretch { 16.0 / 9.0 } else { src.w as f64 / src.h as f64 };
-    Spec { w: even(cfg.height as f64 * ratio), h: even(cfg.height as f64), src, fps: cfg.fps, bitrate: cfg.bitrate(), cursor: cfg.cursor }
+    let mut h = if cfg.height == 0 { src.h.min(2160) } else { cfg.height } as f64;
+    h = h.min(4096.0 / ratio); // as wide as H.264 encoders go
+    let mut w = even(h * ratio);
+    // 1366 x 768 is 16:9 in all but name. Untouched pixels look best and cost nothing.
+    if even(h) == src.h && w.abs_diff(src.w) * 50 < src.w {
+        w = src.w;
+    }
+    let h = even(h);
+    Spec { w, h, src, fps: cfg.fps, bitrate: cfg.bitrate(h), cursor: cfg.cursor, hevc: cfg.hevc, tracks: audio::tracks(cfg), feed: false, away: false }
 }
 
 /// Adds the screen as a source and returns the start of the filter chain.
@@ -147,7 +183,10 @@ pub fn ffmpeg() -> Command {
     c
 }
 
-fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64) -> Command {
+/// `feed` is the port that wants raw pictures of the kill feed.
+fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64, feed: Option<u16>) -> Command {
+    let (fps, bitrate) = if s.away { (s.fps.min(10), s.bitrate / 4) } else { (s.fps, s.bitrate) };
+    let bitrate = if enc.name.starts_with("hevc") { bitrate * 7 / 10 } else { bitrate };
     let scale = if enc.rgb && !s.kind().1 {
         "setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709".into()
     } else if enc.gpu {
@@ -165,31 +204,66 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64) ->
         )
     };
     let mut c = ffmpeg();
-    c.args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"]);
-    let screen = grab(&mut c, 1, &s.src, s.fps, s.cursor);
+    c.args(["-f", "s16le", "-ar", "48000", "-ac", &(2 + 2 * s.tracks.len()).to_string(), "-i", "pipe:0"]);
+    let mut screen = grab(&mut c, 1, &s.src, fps, s.cursor);
+    let mut extra = String::new();
+    if feed.is_some() {
+        let ([x, y, w, h], width) = killfeed::area(s.src.w, s.src.h);
+        screen += ",split[feed0][main];[main]null";
+        extra += &format!(";[feed0]fps=4,{}crop={w}:{h}:{x}:{y},scale={width}:{}:flags=lanczos,format=rgb24[feed]", download(), killfeed::HEIGHT);
+    }
+    // The mix is the first track, because that is the one players and web sites use.
+    let sounds = 1 + s.tracks.len();
+    if sounds > 1 {
+        extra += &format!(";[0:a]asplit={sounds}{}", (0..sounds).map(|i| format!("[s{i}]")).collect::<String>());
+        extra.extend((0..sounds).map(|i| format!(";[s{i}]pan=stereo|c0=c{}|c1=c{}[a{i}]", i * 2, i * 2 + 1)));
+    }
     // Audio time 0 is `audio_start`; shift video by however long the capture took to come up,
     // plus the 40 ms every sound waits in the mixer.
     let audio_start = audio_start - 0.04;
     c.args([
         "-filter_complex",
-        &format!("{},setpts='PTS+if(eq(N,0),st(0,(time(0)-{audio_start:.3})/TB),ld(0))',{scale}[v]", screen),
-        "-map", "[v]", "-map", "0:a", "-c:v", enc.name,
+        &format!("{},setpts='PTS+if(eq(N,0),st(0,(time(0)-{audio_start:.3})/TB),ld(0))',{scale}[v]{extra}", screen),
+        "-map", "[v]",
     ]);
+    for i in 0..sounds {
+        c.args(["-map", &if sounds > 1 { format!("[a{i}]") } else { "0:a".into() }]);
+    }
+    c.args(["-c:v", enc.name]);
     c.args(enc.args);
     c.args([
-        "-b:v", &s.bitrate.to_string(),
-        "-maxrate", &(s.bitrate * 3 / 2).to_string(),
-        "-bufsize", &(s.bitrate * 2).to_string(),
-        "-g", &s.fps.to_string(), // one keyframe a second: clips start within 1 s of the request
+        "-b:v", &bitrate.to_string(),
+        "-maxrate", &(bitrate * 3 / 2).to_string(),
+        "-bufsize", &(bitrate * 2).to_string(),
+        "-g", &fps.to_string(), // one keyframe a second: clips start within 1 s of the request
         "-bf", "0",
         "-bsf:v", "dump_extra=freq=keyframe",
-        "-c:a", "aac", "-b:a", "192k",
+        "-c:a", "aac", "-b:a", "128k", "-b:a:0", "192k",
         "-output_ts_offset", &format!("{ts_offset:.3}"),
         "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
         "-f", "mpegts", "pipe:1",
     ]);
+    if let Some(port) = feed {
+        c.args(["-map", "[feed]", "-flush_packets", "1", "-f", "rawvideo", &format!("tcp://127.0.0.1:{port}")]);
+    }
     sys::high_priority(&mut c);
     c
+}
+
+/// Receives the pictures of the kill feed from ffmpeg and keeps the newest for the auto clips.
+fn receive_feed(app: Arc<App>, spec: &Spec) -> Result<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = listener.local_addr()?.port();
+    let width = killfeed::area(spec.src.w, spec.src.h).1 as usize;
+    // shortcut: a capture that dies before it connects leaves this thread waiting, make it time out if that ever adds up.
+    thread::spawn(move || {
+        let Ok((mut from, _)) = listener.accept() else { return };
+        let mut rgb = vec![0; width * killfeed::HEIGHT * 3];
+        while from.read_exact(&mut rgb).is_ok() {
+            *app.feed.lock().unwrap() = Some(Picture { width, rgb: rgb.clone() });
+        }
+    });
+    Ok(port)
 }
 
 struct Session {
@@ -202,16 +276,17 @@ struct Session {
 
 impl Session {
     fn start(app: &Arc<App>, spec: Spec, enc: &Encoder) -> Result<Session> {
+        let feed = if spec.feed { Some(receive_feed(app.clone(), &spec)?) } else { None };
         let t0 = Instant::now();
         let epoch = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64();
-        let mut child = capture_command(&spec, enc, epoch, app.started.elapsed().as_secs_f64())
+        let mut child = capture_command(&spec, enc, epoch, app.started.elapsed().as_secs_f64(), feed)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .context("ffmpeg did not start")?;
         sys::gpu_priority(&child);
-        audio::start(app.clone(), child.stdin.take().unwrap(), t0);
+        audio::start(app.clone(), child.stdin.take().unwrap(), t0, spec.tracks.clone());
 
         let stderr = Arc::new(Mutex::new(String::new()));
         let (log, err) = (stderr.clone(), child.stderr.take().unwrap());
@@ -251,9 +326,11 @@ pub fn supervise(app: Arc<App>) {
     let mut shape = None;
     let mut encoder = 0;
     let mut proven = None;
+    let mut tried = None;
     let mut failures = 0;
     let mut retry_at = Instant::now();
     let mut error = None;
+    let mut seen = Instant::now();
 
     loop {
         let cfg = app.cfg.read().unwrap().clone();
@@ -265,9 +342,18 @@ pub fn supervise(app: Arc<App>) {
             app.ring.lock().unwrap().clear();
             *app.game.lock().unwrap() = game.clone();
             (failures, retry_at, error) = (0, Instant::now(), None);
+            NO_FEED.store(false, Ordering::Relaxed);
         }
 
-        let wanted = (cfg.enabled && (game.is_some() || cfg.desktop)).then(|| sys::source(game.as_ref())).flatten().map(|s| spec(&cfg, s));
+        if game.as_ref().is_none_or(sys::in_front) || app.recording.lock().unwrap().is_some() {
+            seen = Instant::now();
+        }
+        let mut wanted = (cfg.enabled && (game.is_some() || cfg.desktop)).then(|| sys::source(game.as_ref())).flatten().map(|s| spec(&cfg, s));
+        if let Some(w) = &mut wanted {
+            w.feed = autoclip::valorant_on(&app) && !NO_FEED.load(Ordering::Relaxed);
+            w.away = seen.elapsed() > AWAY;
+        }
+        let bitrate = wanted.as_ref().map_or(0, |w| w.bitrate);
 
         // Capture died: resolution change, GPU driver reset, or an encoder this PC does not have.
         if let Some(s) = &mut session
@@ -278,9 +364,9 @@ pub fn supervise(app: Arc<App>) {
                 failures = 0;
             } else {
                 failures += 1;
-                let list = encoders(s.spec.src.vendor);
+                let list = encoders(s.spec.src.vendor, s.spec.hevc);
                 let why = s.stderr.lock().unwrap().clone();
-                if proven == Some(s.spec.kind()) {
+                if proven == Some((s.spec.kind(), s.spec.feed)) {
                     // This encoder has worked before, so the screen is the problem (locked, asleep,
                     // switching modes). Falling back to the CPU would only make it permanent.
                     retry_at = Instant::now() + Duration::from_secs(3);
@@ -288,6 +374,14 @@ pub fn supervise(app: Arc<App>) {
                 } else if failures >= 2 {
                     failures = 0;
                     encoder += 1;
+                    if list[encoder - 1].gpu && !list.get(encoder).is_some_and(|e| e.gpu) {
+                        // Out of GPU encoders. The kill feed may be why, so once more without it.
+                        // If that was not it, bring it back and go on to the CPU.
+                        NO_FEED.store(s.spec.feed, Ordering::Relaxed);
+                        if s.spec.feed {
+                            encoder = 0;
+                        }
+                    }
                     if encoder >= list.len() {
                         encoder = 0;
                         retry_at = Instant::now() + Duration::from_secs(15);
@@ -301,20 +395,21 @@ pub fn supervise(app: Arc<App>) {
         if session.as_ref().map(|s| &s.spec) != wanted.as_ref() {
             session.take().into_iter().for_each(Session::stop);
             if let Some(w) = &wanted
-                && proven.is_some_and(|k| k != w.kind())
+                && tried.replace(w.kind()) != Some(w.kind())
             {
-                (proven, encoder) = (None, 0); // another GPU, or scaling started or stopped
+                (proven, encoder) = (None, 0); // another GPU or format, or scaling started or stopped
             }
             if let Some(w) = wanted
                 && Instant::now() >= retry_at
             {
                 // Chunks of a different shape cannot share one mp4.
-                let new_shape = (w.w, w.h, w.fps, w.bitrate);
-                if shape.replace(new_shape).is_some_and(|s| s != new_shape) {
+                let list = encoders(w.src.vendor, w.hevc);
+                let new_shape = (w.w, w.h, w.fps, w.bitrate, list[encoder].name.starts_with("hevc"), w.tracks.clone());
+                if shape.replace(new_shape.clone()).is_some_and(|s| s != new_shape) {
                     finish_recording(&app);
                     app.ring.lock().unwrap().clear();
                 }
-                let list = encoders(w.src.vendor);
+                app.ring.lock().unwrap().tracks = w.tracks.clone();
                 NO_D3D.store(encoder + 1 == list.len(), Ordering::Relaxed);
                 match Session::start(&app, w.clone(), &list[encoder]) {
                     Ok(s) => session = Some(s),
@@ -330,18 +425,19 @@ pub fn supervise(app: Arc<App>) {
         {
             let mut ring = app.ring.lock().unwrap();
             ring.keep = Duration::from_secs(seconds as u64);
-            ring.spill = (cfg.bitrate() / 8 * seconds as u64 > MAX_MEMORY).then(|| spill.clone());
+            ring.spill = (bitrate / 8 * seconds as u64 > MAX_MEMORY).then(|| spill.clone());
         }
         let live = session.as_ref().filter(|s| s.got_data.load(Ordering::Relaxed));
         if let Some(s) = live {
-            error = None;
-            proven = Some(s.spec.kind());
+            error = NO_FEED.load(Ordering::Relaxed).then(|| "VALORANT auto clips are off: this GPU cannot read the kill feed. Restart Clips to try again.".to_string());
+            proven = Some((s.spec.kind(), s.spec.feed));
         }
-        let enc = live.map(|s| encoders(s.spec.src.vendor).swap_remove(encoder)).map(|e| (e.name, e.gpu));
+        let enc = live.map(|s| encoders(s.spec.src.vendor, s.spec.hevc).swap_remove(encoder)).map(|e| (e.name, e.gpu));
         app.set_status(|s| {
             s.game = game.as_ref().map(|g| g.name.clone());
             s.buffering = enc.is_some();
             s.encoder = enc.map_or("", |e| e.0).into();
+            s.height = live.map_or(0, |s| s.spec.h);
             s.gpu = enc.is_some_and(|e| e.1);
             s.error = error.clone();
         });
@@ -357,13 +453,25 @@ pub fn run(mut c: Command) -> Result<()> {
     Ok(())
 }
 
-/// Lossless: the ring already holds H.264 and AAC, only the container changes.
-pub fn remux(input: impl FnOnce(&mut dyn Write) -> std::io::Result<()>, out: &Path, moments: &str) -> Result<()> {
+/// What a file made from the buffer has to say about itself.
+fn labels(app: &App, seconds: f32) -> Vec<String> {
+    let moments = app.moments(seconds);
+    let ring = app.ring.lock().unwrap();
+    let mut v = library::labels(&ring.tracks, &moments);
+    if ring.hevc() {
+        v.extend(["-tag:v".into(), "hvc1".into()]); // Apple and others want this one
+    }
+    v
+}
+
+/// Lossless: the ring already holds the finished video and sound, only the container changes.
+pub fn remux(input: impl FnOnce(&mut dyn Write) -> std::io::Result<()>, out: &Path, labels: &[String]) -> Result<()> {
     let mut c = ffmpeg();
     sys::low_priority(&mut c); // a clip is saved in the middle of a fight
     let mut child = c
         .args(["-fflags", "+discardcorrupt", "-f", "mpegts", "-i", "pipe:0", "-map", "0", "-c", "copy", "-movflags", "+faststart"])
-        .args(["-metadata", &format!("comment={}{moments}", library::MOMENTS), "-f", "mp4"])
+        .args(labels)
+        .args(["-f", "mp4"])
         .arg(out)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -380,13 +488,13 @@ pub fn remux(input: impl FnOnce(&mut dyn Write) -> std::io::Result<()>, out: &Pa
 }
 
 pub fn save_clip(app: &App, seconds: f32, label: &str) -> Result<PathBuf> {
-    let moments = app.moments(seconds);
+    let labels = labels(app, seconds);
     let chunks = app.ring.lock().unwrap().last(Duration::from_secs_f32(seconds), Instant::now());
     if chunks.is_empty() {
         bail!("Nothing to clip yet. Open a game, or turn on desktop capture in Settings.");
     }
     let path = library::new_file(app, "Clips", label, "mp4")?;
-    remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path, &moments)?;
+    remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path, &labels)?;
     Ok(path)
 }
 
@@ -401,15 +509,6 @@ pub fn screenshot(app: &App) -> Result<PathBuf> {
     c.args(["-filter_complex", &format!("{screen},{}scale={width}:{},setsar=1,format=rgb24", download(), s.src.h), "-frames:v", "1"]).arg(&path);
     run(c)?;
     Ok(path)
-}
-
-/// Raw RGB frames of one screen area, four times a second.
-pub fn watch_area(src: &Source, w: u32, h: u32) -> Result<Child> {
-    let mut c = ffmpeg();
-    sys::low_priority(&mut c);
-    let screen = grab(&mut c, 0, src, 4, false);
-    c.args(["-filter_complex", &format!("{screen},{}scale={w}:{h}:flags=lanczos,format=rgb24", download()), "-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
-    Ok(c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?)
 }
 
 pub fn toggle_recording(app: &App) -> Result<Option<PathBuf>> {
@@ -429,10 +528,10 @@ pub fn toggle_recording(app: &App) -> Result<Option<PathBuf>> {
 pub fn finish_recording(app: &App) -> Option<Result<PathBuf>> {
     let ts = app.recording.lock().unwrap().take()?;
     let written = app.ring.lock().unwrap().stop_recording();
-    let moments = app.moments(f32::MAX);
+    let labels = labels(app, f32::MAX);
     app.set_status(|s| s.recording = false);
     let mp4 = ts.with_extension("mp4");
-    let result = remux(|w| std::io::copy(&mut File::open(&ts)?, w).map(drop), &mp4, &moments).and_then(|_| {
+    let result = remux(|w| std::io::copy(&mut File::open(&ts)?, w).map(drop), &mp4, &labels).and_then(|_| {
         std::fs::remove_file(&ts)?; // only once the mp4 is complete
         written.context("Recording stopped early, the disk refused a write")?;
         Ok(mp4)
@@ -452,7 +551,7 @@ mod tests {
 
     #[test]
     fn stretch_removes_black_bars() {
-        let mut cfg = Config::default();
+        let mut cfg = Config { height: 1080, ..Default::default() };
         // 4:3 desktop mode: filled to 16:9, or kept as it is.
         let s = spec(&cfg, src(1280, 960));
         assert_eq!((s.w, s.h), (1920, 1080));
@@ -464,6 +563,15 @@ mod tests {
         assert_eq!((s.src.x, s.src.w, s.w), (240, 1440, 1440));
         // Already 4:3: nothing to cut.
         assert_eq!(spec(&cfg, src(1024, 768)).src, src(1024, 768));
+        // As the game is. Only the shape may change, and only when it is not 16:9 already.
+        let size = |cfg: &Config, w, h| { let s = spec(cfg, src(w, h)); (s.w, s.h, s.kind().2) };
+        cfg = Config::default();
+        assert_eq!(size(&cfg, 2560, 1440), (2560, 1440, false));
+        assert_eq!(size(&cfg, 1360, 768), (1360, 768, false));
+        assert_eq!(size(&cfg, 1280, 960), (1706, 960, true));
+        cfg.stretch = false;
+        assert_eq!(size(&cfg, 1280, 960), (1280, 960, false));
+        assert_eq!(size(&cfg, 5120, 1440), (4096, 1152, true));
     }
 
     /// The real pipeline without the window: capture, encode, ring, clip, plus a screenshot-style grab.
@@ -472,18 +580,25 @@ mod tests {
     fn capture_to_clip() {
         let Some(source) = sys::source(None) else { return println!("no screen, skipped") };
         println!("{source:?}");
-        let cfg = Config { height: 720, fps: 30, ..Default::default() };
-        let s = spec(&cfg, source.clone());
-        let list = encoders(source.vendor);
+        let mut cfg = Config { height: 720, fps: 30, mic: true, ..Default::default() };
+        cfg.apps = [("discord.exe".into(), 1.0)].into();
+        let s = Spec { feed: true, ..spec(&cfg, source.clone()) };
+        let list = encoders(source.vendor, false);
         for (n, enc) in list.iter().enumerate() {
             NO_D3D.store(n + 1 == list.len(), Ordering::Relaxed);
             let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
-            let mut child = capture_command(&s, enc, epoch, 100.0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let feed = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = feed.local_addr().unwrap().port();
+            let picture = thread::spawn(move || {
+                let mut rgb = vec![0; killfeed::area(source.w, source.h).1 as usize * killfeed::HEIGHT * 3];
+                feed.accept().unwrap().0.read_exact(&mut rgb).is_ok()
+            });
+            let mut child = capture_command(&s, enc, epoch, 100.0, Some(port)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             let (mut pipe, t0) = (child.stdin.take().unwrap(), Instant::now());
             thread::spawn(move || {
                 let mut sent = 0;
                 loop {
-                    let due = t0.elapsed().as_millis() as usize * 192;
+                    let due = t0.elapsed().as_millis() as usize * 192 * 4;
                     if pipe.write_all(&vec![0; due - sent]).is_err() {
                         return;
                     }
@@ -519,11 +634,13 @@ mod tests {
                 continue;
             }
             let path = std::env::temp_dir().join(format!("clips-capture-{}.mp4", std::process::id()));
-            remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path, "").unwrap();
+            remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path, &library::labels(&s.tracks, "")).unwrap();
+            assert!(picture.join().unwrap(), "the kill feed has to come out of the same capture");
+            assert_eq!(library::details(&path).unwrap().tracks, ["Game", "Microphone", "Discord"]);
             let info = ffmpeg().args(["-loglevel", "info", "-i"]).arg(&path).output().unwrap();
             let info = String::from_utf8_lossy(&info.stderr).into_owned();
             println!("{info}");
-            assert!(info.contains("1280x720") && info.contains("Audio: aac"));
+            assert!(info.contains("1280x720") && info.matches("Audio: aac").count() == 4);
             assert!(!info.contains("DAR") || info.contains("DAR 16:9"), "players would add black bars");
             let seconds: f32 = info.split("Duration: 00:00:").nth(1).unwrap()[..5].parse().unwrap();
             assert!((2.5..5.0).contains(&seconds), "asked for 3 s, got {seconds}");

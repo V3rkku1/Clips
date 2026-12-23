@@ -304,7 +304,10 @@ function openViewer(i) {
   $('stage').replaceChildren(video ?? el('img', { src, alt: i.name, draggable: false }));
   drawZoom();
   $('moments').replaceChildren();
+  $('v-tracks').replaceChildren();
+  quiet = false;
   if (video) {
+    for (const e of ['play', 'pause', 'seeked', 'ratechange', 'volumechange', 'timeupdate']) video.addEventListener(e, follow);
     $('v-mute').classList.remove('on');
     $('v-speed').value = 1;
     range.start = 0;
@@ -313,15 +316,48 @@ function openViewer(i) {
     video.onloadedmetadata = () => { if (Math.abs(range.end - i.seconds) < .01) drawTrim(); };
     video.onplay = () => { setIcon($('v-play'), 'pause'); tick(); };
     video.onpause = () => setIcon($('v-play'), 'play');
-    video.onerror = () => toast('This video cannot be played');
+    video.onerror = () => toast(playsHevc ? 'This video cannot be played' : 'This may be a HEVC clip. To play it here, install HEVC Video Extensions from the Microsoft Store.');
     drawTrim();
     $('track').style.backgroundImage = '';
     // Pictures along the timeline. Long recordings would take too long to scan.
-    invoke('moments', { path: i.path }).then(m => { if (current === i) drawMoments(m); }, () => {});
+    invoke('details', { path: i.path }).then(d => { if (current === i) { drawMoments(d.moments); drawTracks(d.tracks); } }, () => {});
     if (i.seconds < 300) invoke('filmstrip', { path: i.path }).then(p => { if (current === i) $('track').style.backgroundImage = `url("${convertFileSrc(p)}")`; }, () => {});
   }
   if (!$('viewer').open) $('viewer').showModal();
   $('v-close').focus();
+}
+
+// ---------- Sounds: how loud each one is, also after recording ----------
+
+let quiet = false;
+/** volumes: one per track. players: the tracks as files, playing along with the silent video. Null: the clip as it is. */
+let mix = null;
+function drawTracks(names) {
+  $('v-tracks').replaceChildren(...names.length ? [el('b', { textContent: 'Sounds' })] : [], ...names.map((name, n) =>
+    el('label', {}, el('span', { textContent: name, title: name }), slider(name, 1, [0, 1, .05], percent, v => remix(names.length, n, v)))));
+}
+async function remix(count, n, v) {
+  if (mix) { mix.volumes[n] = v; return follow(); }
+  const mine = mix = { volumes: Array(count).fill(1), players: [] };
+  mine.volumes[n] = v;
+  try {
+    const paths = await call('split_tracks', { path: current.path });
+    if (mix !== mine) return;
+    mine.players = paths.map(p => new Audio(convertFileSrc(p)));
+    follow();
+  } catch { if (mix === mine) { mix = null; drawTracks([]); } }
+}
+function follow() {
+  if (!video) return;
+  const { volumes, players } = mix ?? { players: [] };
+  video.muted = quiet || players.length > 0;
+  players.forEach((a, n) => {
+    a.volume = volumes[n] * video.volume;
+    a.muted = quiet;
+    a.playbackRate = video.playbackRate;
+    if (Math.abs(a.currentTime - video.currentTime) > .15) a.currentTime = video.currentTime;
+    if (video.paused) a.pause(); else if (a.paused) a.play().catch(() => {});
+  });
 }
 
 // ---------- Zoom: wheel or keys, drag to move ----------
@@ -443,9 +479,9 @@ $('v-play').onclick = playPause;
 $('t-seek').oninput = e => { video.currentTime = +e.target.value; drawHead(); };
 $('t-start').oninput = e => { video.pause(); range.start = Math.min(+e.target.value, range.end - .5); video.currentTime = range.start; drawTrim(); };
 $('t-end').oninput = e => { video.pause(); range.end = Math.max(+e.target.value, range.start + .5); video.currentTime = range.end; drawTrim(); };
-$('v-mute').onclick = () => { video.muted = !video.muted; $('v-mute').classList.toggle('on', video.muted); };
+$('v-mute').onclick = () => { quiet = !quiet; $('v-mute').classList.toggle('on', quiet); follow(); };
 $('v-volume').value = localStorage.volume ?? 1;
-$('v-volume').oninput = e => { video.volume = localStorage.volume = e.target.value; if (video.muted) $('v-mute').click(); paint(e.target); };
+$('v-volume').oninput = e => { video.volume = localStorage.volume = e.target.value; if (quiet) $('v-mute').click(); paint(e.target); };
 $('v-fit').onclick = e => e.currentTarget.classList.toggle('on', $('stage').classList.toggle('fill'));
 $('v-full').onclick = fullScreen;
 $('v-close').onclick = () => $('viewer').close();
@@ -457,7 +493,7 @@ const move = step => { const next = neighbor(step); if (next) openViewer(next); 
 $('v-prev').onclick = () => move(-1);
 $('v-next').onclick = () => move(1);
 // The video keeps the file open on Windows: let go of it before the file moves.
-const release = () => { if (document.fullscreenElement) document.exitFullscreen(); if (video) { video.pause(); video.removeAttribute('src'); video.load(); video = null; } };
+const release = () => { if (document.fullscreenElement) document.exitFullscreen(); for (const a of mix?.players ?? []) { a.pause(); a.removeAttribute('src'); } mix = null; if (video) { video.pause(); video.removeAttribute('src'); video.load(); video = null; } };
 $('v-delete').onclick = async () => {
   release();
   try { await remove(current); } finally { $('viewer').close(); }
@@ -479,7 +515,7 @@ $('v-export').onclick = async () => {
   b.disabled = true;
   b.textContent = 'Saving…';
   try {
-    await call('export_item', { path: current.path, options: { ...range, mute: video.muted, vertical: f === 'vertical', slow: f === 'slow', gif: f === 'gif', maxMb: +f || null, crop: crop() } });
+    await call('export_item', { path: current.path, options: { ...range, mute: quiet, volumes: mix?.volumes ?? null, vertical: f === 'vertical', slow: f === 'slow', gif: f === 'gif', maxMb: +f || null, crop: crop() } });
     await refresh();
     toast('Copy saved to your library');
   } finally { b.disabled = false; b.textContent = 'Save copy'; }
@@ -498,13 +534,15 @@ document.onkeydown = e => {
   else if (e.key === 'Delete') $('v-delete').click();
   else if (!video) return;
   else if (e.key === ' ' && !e.target.matches('button')) { e.preventDefault(); playPause(); }
-  else if (seek && !e.target.matches('#t-start, #t-end, #v-volume')) { e.preventDefault(); jump(video.currentTime + seek); }
+  else if (seek && !e.target.matches('#t-start, #t-end, #v-volume, #v-tracks input')) { e.preventDefault(); jump(video.currentTime + seek); }
   else if (frame) step(frame);
   else if (e.key === 'm') $('v-mute').click();
   else if (e.key === 'n') nextMoment();
 };
 
 // ---------- Settings ----------
+
+const playsHevc = !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L120.B0"');
 
 let saving = Promise.resolve();
 /** Writes one after the other: a slider sends many, and the last one has to win. */
@@ -541,7 +579,7 @@ function estimate() {
   const out = $('estimate');
   if (!out) return;
   // Same formula as Config::bitrate.
-  const rate = config.height ** 2 * 16 / 9 * 60 * (config.fps / 60) ** .7 * [.08, .16, .25][config.quality];
+  const rate = (config.hevc ? .7 : 1) * (config.height || status.height || 1080) ** 2 * 16 / 9 * 60 * (config.fps / 60) ** .7 * [.08, .16, .25][config.quality];
   const seconds = Math.max(config.seconds, config.hotkeys.long ? config.longSeconds : 0, config.cs2On || config.valorantOn || config.lolOn ? config.before + config.after + 30 : 0);
   const size = rate / 8 * seconds;
   out.textContent = `A ${span(config.seconds)} clip is about ${bytes(rate / 8 * config.seconds)}. The buffer uses about ${bytes(size)} of ${size > 2 ** 30 ? 'disk space' : 'memory'}.`;
@@ -588,9 +626,10 @@ async function renderSettings() {
       switchRow('Instant replay', 'enabled', 'Keeps the last moments ready to save'),
       row('Clip length', length('Clip length', 'seconds'), 'How far back the clip key reaches'),
       row('Long clip length', length('Long clip length', 'longSeconds'), 'For the second key, when the whole round was good'),
-      row('Resolution', segment('Resolution', 'height', [[420, '420p'], [720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']])),
+      row('Resolution', segment('Resolution', 'height', [[0, 'Match game'], [420, '420p'], [720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']])),
       row('Frame rate', segment('Frame rate', 'fps', [[15, '15'], [30, '30'], [60, '60'], [90, '90'], [120, '120']])),
       row('Quality', segment('Quality', 'quality', [[0, 'Smaller'], [1, 'Standard'], [2, 'Best']])),
+      row('Format', segment('Format', 'hevc', [[false, 'H.264'], [true, 'HEVC']]), playsHevc ? 'HEVC files are about 30% smaller, but not every app and web site can play them' : 'HEVC files are about 30% smaller. To play them here, install HEVC Video Extensions from the Microsoft Store.'),
     ),
     el('p', { className: 'note', id: 'estimate' }),
 
@@ -638,7 +677,12 @@ async function renderSettings() {
         if (folder) { await save({ folder }); await refresh(); renderSettings(); }
       } }), config.folder),
       row('Library size', el('button', { className: 'soft', textContent: 'Open folder', onclick: () => call('reveal', { path: null }) }), `${items.length} files, ${bytes(items.reduce((a, i) => a + i.size, 0))}`),
+      row('Library limit', el('select', { ariaLabel: 'Library limit', onchange: e => {
+        set({ maxGb: +e.target.value });
+        if (+e.target.value && items.reduce((a, i) => a + i.size, 0) > e.target.value * 1e9) toast('Your library is bigger than that. The oldest files move to the Recycle Bin after your next clip.');
+      } }, ...[0, 10, 25, 50, 100, 250, 500, 1000].map(n => el('option', { value: n, textContent: n ? `${n} GB` : 'No limit', selected: config.maxGb === n }))), 'Then the oldest clips and recordings move to the Recycle Bin. Never favorites or screenshots.'),
       switchRow('Sound when a clip is saved', 'sound'),
+      switchRow('Message over the game', 'popup', 'Shows for two seconds what was saved. It is not visible in clips.'),
       switchRow('Open at login', 'autostart', 'Starts hidden in the tray'),
     ));
   // Everything after a heading belongs to it; show only the headings of the open tab.
@@ -660,7 +704,7 @@ async function renderSettings() {
       toggle(`${name} in clips`, v > 0, on => { change(+on); drawDevices(d); })));
     const app = ([exe, name]) => sound(name, config.apps[exe] ?? 0, x => set({ apps: { ...config.apps, [exe]: x } }));
     audio.replaceChildren(
-      switchRow('Everything you hear', 'allAudio', 'Off: choose what goes into clips', true),
+      switchRow('Everything you hear', 'allAudio', 'Off: choose what goes into clips. Each one can still be turned down or off afterwards.', true),
       ...(all ? [] : [
         sound('Game', config.gameVolume, x => set({ gameVolume: x })),
         ...[...names].map(app),
