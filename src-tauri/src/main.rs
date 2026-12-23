@@ -312,7 +312,10 @@ fn show_window(app: &AppHandle) {
             Ok(w) => {
                 // Never leave the window invisible, even if the page fails to load.
                 thread::sleep(Duration::from_secs(4));
-                let _ = w.show();
+                if w.is_visible().is_ok_and(|v| !v) {
+                    eprintln!("window: the page was not ready in 4 s");
+                    let _ = w.show();
+                }
             }
             Err(e) => eprintln!("window: {e}"),
         }
