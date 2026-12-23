@@ -43,7 +43,8 @@
       <div role="status"><b id="live-title"></b><small id="live-text"></small></div>
       <button class="icon" data-capture="screenshot" title="Screenshot" aria-label="Screenshot"><svg><use href="#i-camera"/></svg></button>
       <button class="icon" id="rec" data-capture="record" title="Record" aria-label="Start or stop recording"><svg><use href="#i-record"/></svg></button>
-      <button class="primary" data-capture="clip">Clip it <kbd id="live-key"></kbd></button>
+      <button class="primary" data-capture="clip">Clip it</button>
+      <button id="live-key" title="Change the clip key"></button>
     </section>
     <div class="window">
       <button data-window="minimize" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
@@ -78,7 +79,8 @@
   <div class="v-side">
     <div class="v-game"><div id="v-tile"></div><span id="v-info"></span>
       <button class="icon" id="v-close" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>
-    <textarea id="v-name" aria-label="Name" spellcheck="false" maxlength="110" rows="2"></textarea>
+    <textarea id="v-name" aria-label="Name" spellcheck="false" maxlength="90" rows="2" title="Click to rename"></textarea>
+    <small id="v-date"></small>
     <div class="actions">
       <button id="v-fav"><svg><use href="#i-star"/></svg><span>Favorite</span></button>
       <button id="v-copy" title="Copies the file, ready to paste in any chat"><svg><use href="#i-copy"/></svg><span>Copy file</span></button>

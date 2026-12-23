@@ -63,14 +63,28 @@ pub fn start(app: Arc<App>) {
     thread::spawn(move || clipper(app, rx));
 }
 
+struct Event {
+    id: &'static str,
+    /// The gun behind every kill of the round, if it was only one.
+    weapon: Option<String>,
+}
+
 struct Pending {
     first: Instant,
     due: Instant,
-    best: &'static str,
+    best: Event,
+}
+
+/// "Triple Kill with AK-47 on Mirage"
+fn title(e: &Event, map: Option<&str>) -> String {
+    let weapon = e.weapon.as_ref().filter(|_| e.id == "kill" || e.id == "headshot" || MULTI.contains(&e.id));
+    let weapon = weapon.map_or(String::new(), |w| format!(" with {w}"));
+    let map = map.map_or(String::new(), |m| format!(" on {m}"));
+    format!("{}{weapon}{map}", EVENTS[rank(e.id)].1)
 }
 
 /// Waits for the action to end so a triple kill is one clip, not three.
-fn clipper(app: Arc<App>, rx: mpsc::Receiver<&'static str>) {
+fn clipper(app: Arc<App>, rx: mpsc::Receiver<Event>) {
     let mut pending: Option<Pending> = None;
     loop {
         let event = match &pending {
@@ -82,18 +96,20 @@ fn clipper(app: Arc<App>, rx: mpsc::Receiver<&'static str>) {
             (c.before as f32, Duration::from_secs(c.after as u64))
         };
         match event {
-            Ok(id) => {
+            Ok(e) => {
                 let now = Instant::now();
-                let p = pending.get_or_insert(Pending { first: now, due: now, best: id });
-                p.due = (now + after).min(p.first + after + Duration::from_secs(STREAK_SECONDS as u64));
-                if rank(id) > rank(p.best) {
-                    p.best = id;
-                }
+                let first = pending.as_ref().map_or(now, |p| p.first);
+                let due = (now + after).min(first + after + Duration::from_secs(STREAK_SECONDS as u64));
+                let best = match pending.take() {
+                    Some(p) if rank(p.best.id) >= rank(e.id) => p.best,
+                    _ => e,
+                };
+                pending = Some(Pending { first, due, best });
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let p = pending.take().unwrap();
                 let seconds = p.first.elapsed().as_secs_f32() + before;
-                app.emit_saved(&recorder::save_clip(&app, seconds, EVENTS[rank(p.best)].1));
+                app.emit_saved(&recorder::save_clip(&app, seconds, &title(&p.best, app.map.lock().unwrap().as_deref())));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
@@ -123,15 +139,17 @@ pub fn install_cs2(steam: &Path) -> Result<bool> {
     bail!("CS2 is not installed")
 }
 
-fn cs2_listen(app: &App, tx: mpsc::Sender<&'static str>) -> Result<()> {
+fn cs2_listen(app: &App, tx: mpsc::Sender<Event>) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", PORT)).with_context(|| format!("port {PORT} is taken"))?;
     let mut last = None;
     for stream in listener.incoming().flatten() {
         let Ok(state) = read_post(stream) else { continue };
         let events = cs2_events(&mut last, &state);
+        *app.map.lock().unwrap() = state["map"]["name"].as_str().map(map_name);
+        let weapon = last.as_ref().and_then(|s| s.weapon.clone());
         let cfg = app.cfg.read().unwrap();
         if cfg.enabled && cfg.cs2_on {
-            events.into_iter().filter(|e| cfg.cs2.contains(*e)).try_for_each(|e| tx.send(e))?;
+            events.into_iter().filter(|e| cfg.cs2.contains(*e)).try_for_each(|id| tx.send(Event { id, weapon: weapon.clone() }))?;
         }
     }
     Ok(())
@@ -167,6 +185,59 @@ pub struct Cs2 {
     deaths: u64,
     mvps: u64,
     over: bool,
+    weapon: Option<String>,
+}
+
+/// "de_dust2" to "Dust 2"
+fn map_name(id: &str) -> String {
+    let id = id.rsplit('/').next().unwrap_or(id); // workshop maps carry a path
+    let name = id.split_once('_').map_or(id, |x| x.1).replace('_', " ");
+    match name.as_str() {
+        "dust2" => "Dust 2".into(),
+        _ => name.split(' ').map(capital).collect::<Vec<_>>().join(" "),
+    }
+}
+
+fn capital(w: &str) -> String {
+    let mut c = w.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// Name of the gun in hand. Grenades are skipped: the kill may come from the gun before.
+fn weapon_name(w: &Value) -> Option<String> {
+    if w["state"] != "active" || matches!(w["type"].as_str(), None | Some("Knife" | "Grenade" | "C4")) {
+        return None;
+    }
+    let id = w["name"].as_str()?.trim_start_matches("weapon_");
+    Some(match id {
+        "ak47" => "AK-47".into(),
+        "m4a1" => "M4A4".into(),
+        "m4a1_silencer" => "M4A1-S".into(),
+        "awp" => "AWP".into(),
+        "aug" => "AUG".into(),
+        "sg556" => "SG 553".into(),
+        "galilar" => "Galil AR".into(),
+        "ssg08" => "SSG 08".into(),
+        "scar20" => "SCAR-20".into(),
+        "g3sg1" => "G3SG1".into(),
+        "deagle" => "Desert Eagle".into(),
+        "revolver" => "R8 Revolver".into(),
+        "usp_silencer" => "USP-S".into(),
+        "hkp2000" => "P2000".into(),
+        "fiveseven" => "Five-SeveN".into(),
+        "tec9" => "Tec-9".into(),
+        "cz75a" => "CZ75".into(),
+        "elite" => "Dual Berettas".into(),
+        "taser" => "Zeus".into(),
+        "mac10" => "MAC-10".into(),
+        "ump45" => "UMP-45".into(),
+        "bizon" => "PP-Bizon".into(),
+        "xm1014" => "XM1014".into(),
+        "mag7" => "MAG-7".into(),
+        "sawedoff" => "Sawed-Off".into(),
+        "p250" | "mp5sd" | "mp7" | "mp9" | "p90" | "m249" => id.to_uppercase(),
+        _ => capital(id),
+    })
 }
 
 pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
@@ -187,10 +258,18 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
         deaths: n("/match_stats/deaths"),
         mvps: n("/match_stats/mvps"),
         over: v["map"]["phase"] == "gameover",
+        weapon: me["weapons"].as_object().and_then(|w| w.values().find_map(weapon_name)),
     };
     let Some(old) = last.replace(now.clone()) else { return vec![] };
     // The counters start over every round.
     let (kills, headshots) = if now.kills < old.kills { (0, 0) } else { (old.kills, old.headshots) };
+    // Name a gun only if it got every kill so far; switching guns between kills must not count.
+    if let Some(s) = last
+        && kills > 0
+        && (now.kills == kills || old.weapon != now.weapon)
+    {
+        s.weapon = if now.kills == kills { old.weapon.clone() } else { None };
+    }
     let mut out = Vec::new();
     if now.kills > kills {
         out.push("kill");
@@ -221,7 +300,7 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
 
 // ---------- VALORANT ----------
 
-fn valorant_watch(app: &App, tx: &mpsc::Sender<&'static str>) -> Result<()> {
+fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     let active = || {
         let cfg = app.cfg.read().unwrap();
         let playing = app.game.lock().unwrap().as_ref().is_some_and(|g| g.name == "VALORANT");
@@ -262,7 +341,7 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<&'static str>) -> Result<()> {
         };
         let events = feed.update(&lines, &name, Instant::now());
         let cfg = app.cfg.read().unwrap();
-        events.into_iter().filter(|e| cfg.valorant.contains(*e)).try_for_each(|e| tx.send(e))?;
+        events.into_iter().filter(|e| cfg.valorant.contains(*e)).try_for_each(|id| tx.send(Event { id, weapon: None }))?;
     };
     let _ = child.kill();
     let _ = child.wait();
@@ -385,6 +464,28 @@ mod tests {
         let mut over = state(1, 0, 1, "Rifle");
         over["map"]["phase"] = json!("gameover");
         assert_eq!(cs2_events(&mut s, &over), ["win"]);
+    }
+
+    #[test]
+    fn titles_say_what_happened() {
+        let mut s = None;
+        let mut play = |kills, gun: &str| {
+            let mut v = state(kills, 0, 0, "Rifle");
+            v["player"]["weapons"]["weapon_0"]["name"] = json!(gun);
+            cs2_events(&mut s, &v);
+            s.as_ref().unwrap().weapon.clone()
+        };
+        play(0, "weapon_glock");
+        assert_eq!(play(1, "weapon_ak47").unwrap(), "AK-47");
+        assert_eq!(play(1, "weapon_deagle").unwrap(), "AK-47", "only switched");
+        assert_eq!(play(2, "weapon_ak47").unwrap(), "AK-47");
+        assert_eq!(play(3, "weapon_deagle"), None, "two guns");
+        assert_eq!(play(4, "weapon_deagle"), None);
+        play(0, "weapon_awp");
+        let e = Event { id: "kill", weapon: play(1, "weapon_awp") };
+        assert_eq!(title(&e, Some(&map_name("de_dust2"))), "Kill with AWP on Dust 2");
+        assert_eq!(title(&Event { id: "win", ..e }, Some(&map_name("workshop/123/de_ancient_night"))), "Match Win on Ancient Night");
+        assert_eq!(title(&Event { id: "ace", weapon: None }, None), "Ace");
     }
 
     #[test]

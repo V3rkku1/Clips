@@ -37,6 +37,8 @@ pub struct App {
     pub status: Mutex<Status>,
     pub game: Mutex<Option<sys::Game>>,
     pub recording: Mutex<Option<PathBuf>>,
+    /// Map being played, when the game tells.
+    pub map: Mutex<Option<String>>,
 }
 
 impl App {
@@ -46,6 +48,15 @@ impl App {
         change(&mut s);
         if *s != before {
             let _ = self.handle.emit("status", &*s);
+        }
+    }
+
+    /// "Clip on Mirage", or "Hades Clip" where the map is unknown.
+    pub fn title(&self, what: &str) -> String {
+        let game = self.game.lock().unwrap().as_ref().map_or("Desktop".into(), |g| g.name.clone());
+        match self.map.lock().unwrap().as_ref().filter(|_| game == "Counter-Strike 2") {
+            Some(map) => format!("{what} on {map}"),
+            None => format!("{game} {what}"),
         }
     }
 
@@ -79,7 +90,7 @@ fn act(app: &App, action: &str) {
     match action {
         "clip" => {
             let seconds = app.cfg.read().unwrap().seconds as f32;
-            app.emit_saved(&recorder::save_clip(app, seconds, "Clip"));
+            app.emit_saved(&recorder::save_clip(app, seconds, &app.title("Clip")));
         }
         "screenshot" => app.emit_saved(&recorder::screenshot(app)),
         "record" => match recorder::toggle_recording(app) {
@@ -259,6 +270,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         status: Default::default(),
         game: Default::default(),
         recording: Default::default(),
+        map: Default::default(),
     });
     app.manage(shared.clone());
     allow_folder(&shared, &cfg);

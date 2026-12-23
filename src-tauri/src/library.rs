@@ -39,7 +39,7 @@ pub fn new_file(app: &App, kind: &str, label: &str, ext: &str) -> Result<PathBuf
     let game = app.game.lock().unwrap().as_ref().map_or("Desktop".into(), |g| clean(&g.name));
     let dir = app.cfg.read().unwrap().folder.join(game).join(kind);
     fs::create_dir_all(&dir).with_context(|| format!("Cannot write to {}", dir.display()))?;
-    Ok(unused(&dir, &format!("{label} {}", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")), ext))
+    Ok(unused(&dir, &format!("{} {}", clean(label), chrono::Local::now().format("%Y-%m-%d %H-%M-%S")), ext))
 }
 
 pub fn list(root: &Path) -> Vec<Item> {

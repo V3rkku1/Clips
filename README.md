@@ -6,6 +6,8 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 - **Auto clips**: CS2 and VALORANT, you choose what triggers (2K, 3K, ace, headshot, ...) and how much is kept before and after
 - **Sound per app**: game, Spotify, Discord, any other app, each with its own volume, plus microphone
 - **Fit to screen**: 4:3 and other custom resolutions fill 16:9 without black bars
+- **Titles that say what happened**: CS2 clips are named after the play, gun and map
+- **Your own hotkeys** for clip, screenshot and recording
 - **Screenshots** (F9) and full **recordings** (F10)
 - **Library**: search, favorites, rename, trim, export under 10 MB, vertical export, copy to clipboard
 
@@ -19,9 +21,9 @@ SmartScreen warns because the installer is not signed.
 ```
 Videos/Clips/
   Counter-Strike 2/
-    Clips/        Triple Kill 2026-12-23 14-05-33.mp4
-    Screenshots/  Screenshot 2026-12-23 14-10-01.png
-    Recordings/   Recording 2026-12-23 15-00-00.mp4
+    Clips/        Triple Kill with AK-47 on Mirage 2026-12-23 14-05-33.mp4
+    Screenshots/  Screenshot on Mirage 2026-12-23 14-10-01.png
+    Recordings/   Recording on Mirage 2026-12-23 15-00-00.mp4
   VALORANT/
     ...
 ```

@@ -362,7 +362,7 @@ pub fn screenshot(app: &App) -> Result<PathBuf> {
     let cfg = app.cfg.read().unwrap().clone();
     let game = app.game.lock().unwrap().clone();
     let s = spec(&cfg, sys::source(game.as_ref()).context("No visible screen to capture")?);
-    let path = library::new_file(app, "Screenshots", "Screenshot", "png")?;
+    let path = library::new_file(app, "Screenshots", &app.title("Screenshot"), "png")?;
     let width = if cfg.stretch { even(s.src.h as f64 * 16.0 / 9.0) } else { s.src.w };
     let mut c = ffmpeg();
     device_args(&mut c, &s.src);
@@ -386,7 +386,7 @@ pub fn toggle_recording(app: &App) -> Result<Option<PathBuf>> {
     if !app.status.lock().unwrap().buffering {
         bail!("Open a game first, or turn on desktop capture in Settings.");
     }
-    let path = library::new_file(app, "Recordings", "Recording", "ts")?;
+    let path = library::new_file(app, "Recordings", &app.title("Recording"), "ts")?;
     app.ring.lock().unwrap().start_recording(File::create(&path)?)?;
     *app.recording.lock().unwrap() = Some(path);
     app.set_status(|s| s.recording = true);

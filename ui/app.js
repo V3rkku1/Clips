@@ -38,9 +38,12 @@ const span = s => s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)}m ${s % 60}
 const bytes = n => n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 
 /** "Triple Kill 2026-12-23 14-05-33" is shown as "Triple Kill"; the date has its own place. */
-const label = i => i.name.replace(/ \d{4}-\d\d-\d\d \d\d-\d\d-\d\d/, '');
+const DATE = / \d{4}-\d\d-\d\d \d\d-\d\d-\d\d/;
+const label = i => i.name.replace(DATE, '');
 const TAGS = { 'Double Kill': '2K', 'Triple Kill': '3K', 'Quad Kill': '4K', Ace: 'ACE', 'Knife Kill': 'KNIFE', Headshot: 'HS', MVP: 'MVP', 'Match Win': 'WIN' };
 const tag = i => TAGS[Object.keys(TAGS).find(t => i.name.startsWith(t))];
+/** Rarest play highest. */
+const score = i => ['HS', 'MVP', 'WIN', '2K', 'KNIFE', '3K', '4K', 'ACE'].indexOf(tag(i));
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 function ago(ms) {
   const m = (ms - Date.now()) / 6e4;
@@ -208,8 +211,15 @@ function renderLibrary() {
     return $('view').replaceChildren(bar(), box);
   }
   const top = page.id === 'all' && !$('search').value && !filter && sort === 'time' && list.find(i => i.seconds);
+  // The rarest plays, best first, next to the newest clip.
+  const best = !top ? [] : list.filter(i => i !== top && tag(i) && i.seconds)
+    .sort((a, b) => score(b) - score(a) || b.time - a.time).slice(0, 4);
+  const lead = top && el('div', { className: 'lead' }, hero(top), best.length ? el('section', { className: 'best' },
+    el('h2', { textContent: 'Best plays' }), ...best.map(i => el('button', { onclick: () => openViewer(i), oncontextmenu: e => openMenu(e, i) },
+      el('div', { className: 'thumb' }, picture(i), el('span', { className: 'badge', textContent: time(i.seconds) })),
+      el('div', {}, el('b', { textContent: label(i) }), el('small', { textContent: `${i.game} · ${ago(i.time)}` }))))) : '');
   const groups = Map.groupBy(list.filter(i => i !== top), i => sort === 'time' ? day(i.time) : '');
-  $('view').replaceChildren(bar(), ...(top ? [hero(top)] : []), ...[...groups].flatMap(([d, l]) =>
+  $('view').replaceChildren(bar(), ...(lead ? [lead] : []), ...[...groups].flatMap(([d, l]) =>
     [d && el('h2', { className: 'day', textContent: d }), el('div', { className: 'grid' }, ...l.map(card))]));
 }
 $('search').oninput = () => {
@@ -258,7 +268,8 @@ function openViewer(i) {
   current = i;
   const isVideo = i.kind !== 'Screenshots';
   $('viewer').classList.toggle('image', !isVideo);
-  $('v-name').value = i.name;
+  $('v-name').value = label(i);
+  $('v-date').textContent = new Date(i.time).toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' });
   $('v-tile').replaceChildren(tile(i.game));
   $('v-info').replaceChildren(el('b', { textContent: i.game }), el('small', { textContent: `${ago(i.time)} · ${bytes(i.size)}` }));
   $('v-fav').classList.toggle('on', isFavorite(i));
@@ -336,10 +347,11 @@ $('v-delete').onclick = async () => {
 };
 $('v-name').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } };
 $('v-name').onchange = async () => {
+  if ($('v-name').value.trim() === label(current)) return;
   const from = current;
   release();
   try {
-    const path = await call('rename_item', { path: from.path, name: $('v-name').value });
+    const path = await call('rename_item', { path: from.path, name: $('v-name').value.trim() && $('v-name').value.trim() + (from.name.match(DATE)?.[0] ?? '') });
     config = (await call('state')).config;
     await refresh();
     openViewer(items.find(i => i.path === path) ?? from);
@@ -434,14 +446,18 @@ function hotkey(name, label) {
   return row(label, b);
 }
 
+const TABS = { Capture: ['Clips', 'Picture'], Hotkeys: ['Hotkeys'], Sound: ['Sound'], 'Auto clips': ['Auto clips'], Games: ['Games'], General: ['General'] };
+let tab = 'Capture';
+
 async function renderSettings() {
   const v = $('view'), group = (...rows) => el('div', { className: 'group' }, ...rows), title = t => el('h2', { textContent: t });
   const top = v.scrollTop;
   const lengthIndex = LENGTHS.findLastIndex(s => s <= config.seconds);
   const audio = el('div', { className: 'group' }), games = el('div', { className: 'group' });
 
-  v.replaceChildren(el('div', { className: 'settings' },
+  const page = el('div', { className: 'settings' },
     el('h1', { textContent: 'Settings' }),
+    el('div', { className: 'tabs', role: 'tablist' }, ...Object.keys(TABS).map(t => el('button', { role: 'tab', textContent: t, ariaSelected: String(t === tab), onclick: () => { tab = t; v.scrollTop = 0; renderSettings(); } }))),
     title('Clips'),
     group(
       switchRow('Instant replay', 'enabled', 'Keeps the last moments ready to save'),
@@ -482,7 +498,7 @@ async function renderSettings() {
 
     title('Hotkeys'),
     group(hotkey('clip', 'Save clip'), hotkey('screenshot', 'Screenshot'), hotkey('record', 'Start or stop recording')),
-    el('p', { className: 'note', textContent: 'Click a key to change it. Backspace removes it.' }),
+    el('p', { className: 'note', textContent: 'Click a key, then press the new one, alone or with Ctrl, Alt or Shift. Backspace removes it, Esc cancels.' }),
 
     title('Games'), games,
 
@@ -495,7 +511,14 @@ async function renderSettings() {
       row('Library size', el('button', { className: 'soft', textContent: 'Open folder', onclick: () => call('reveal', { path: null }) }), `${items.length} files, ${bytes(items.reduce((a, i) => a + i.size, 0))}`),
       switchRow('Sound when a clip is saved', 'sound'),
       switchRow('Open at login', 'autostart', 'Starts hidden in the tray'),
-    )));
+    ));
+  // Everything after a heading belongs to it; show only the headings of the open tab.
+  let section;
+  for (const e of page.children) {
+    if (e.matches('h2')) section = e.textContent;
+    if (section) e.hidden = !TABS[tab].includes(section);
+  }
+  v.replaceChildren(page);
   v.scrollTop = top;
   estimate();
 
@@ -550,8 +573,7 @@ function renderStatus() {
   $('dot').className = s.recording ? 'rec' : s.error ? 'bad' : s.buffering ? 'on' : '';
   $('live-title').textContent = s.recording ? 'Recording' : s.game ?? (s.buffering ? 'Desktop' : config.enabled ? 'Waiting for a game' : 'Replay is off');
   $('live-text').textContent = s.error ?? (s.buffering ? `Ready · ${ENCODERS[s.encoder] ?? s.encoder}` : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
-  $('live-key').textContent = keyName(config.hotkeys.clip);
-  $('live-key').hidden = !config.hotkeys.clip;
+  $('live-key').textContent = config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Set key';
   document.querySelector('[data-capture=clip]').disabled = !s.buffering;
   $('rec').disabled = !s.buffering && !s.recording;
   $('rec').classList.toggle('on', s.recording);
@@ -559,10 +581,15 @@ function renderStatus() {
 
 for (const b of document.querySelectorAll('[data-capture]')) b.onclick = () => call('capture', { action: b.dataset.capture });
 for (const b of document.querySelectorAll('[data-window]')) b.onclick = () => tauriWindow.getCurrentWindow()[b.dataset.window]();
+$('live-key').onclick = () => { tab = 'Hotkeys'; go({ id: 'settings', name: 'Settings', icon: 'gear' }); };
 document.oncontextmenu = e => { if (!e.target.matches('input')) e.preventDefault(); };
 
 listen('status', e => { status = e.payload; renderStatus(); });
-listen('saved', e => { toast(`Saved ${e.payload.split(/[\\/]/).pop()}`); if (!$('viewer').open) refresh(); });
+listen('saved', async e => {
+  const name = e.payload.split(/[\\/]/).pop().replace(/\.\w+$/, '');
+  toast(`Saved: ${label({ name })}`);
+  if (!$('viewer').open) await refresh();
+});
 listen('problem', e => toast(e.payload));
 addEventListener('focus', () => { if (config && !$('viewer').open) refresh(); });
 
