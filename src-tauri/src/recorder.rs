@@ -1,5 +1,5 @@
 //! Drives ffmpeg: GPU screen capture and encode into the replay ring, clips and screenshots out of it.
-use crate::{App, audio, config::Config, library, ring::Ring, sys};
+use crate::{App, audio, config::Config, library, sys};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::{
@@ -142,7 +142,9 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64) ->
     let mut c = ffmpeg();
     device_args(&mut c, &s.src);
     c.args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"]);
-    // Audio time 0 is `audio_start`; shift video by however long the capture took to come up.
+    // Audio time 0 is `audio_start`; shift video by however long the capture took to come up,
+    // plus the 40 ms every sound waits in the mixer.
+    let audio_start = audio_start - 0.04;
     c.args([
         "-filter_complex",
         &format!("{},setpts='PTS+if(eq(N,0),st(0,(time(0)-{audio_start:.3})/TB),ld(0))',{scale}[v]", grab(&s.src, s.fps, s.cursor)),
@@ -221,6 +223,7 @@ pub fn supervise(app: Arc<App>) {
     let mut session: Option<Session> = None;
     let mut shape = None;
     let mut encoder = 0;
+    let mut proven = None;
     let mut failures = 0;
     let mut retry_at = Instant::now();
     let mut error = None;
@@ -234,7 +237,7 @@ pub fn supervise(app: Arc<App>) {
             finish_recording(&app);
             app.ring.lock().unwrap().clear();
             *app.game.lock().unwrap() = game.clone();
-            (encoder, failures, retry_at, error) = (0, 0, Instant::now(), None);
+            (failures, retry_at, error) = (0, Instant::now(), None);
         }
 
         let wanted = (cfg.enabled && (game.is_some() || cfg.desktop)).then(|| sys::source(game.as_ref())).flatten().map(|s| spec(&cfg, s));
@@ -250,7 +253,12 @@ pub fn supervise(app: Arc<App>) {
                 failures += 1;
                 let list = encoders(s.spec.src.vendor);
                 let why = s.stderr.lock().unwrap().clone();
-                if failures >= 2 {
+                if proven == Some(s.spec.src.vendor) {
+                    // This encoder has worked before, so the screen is the problem (locked, asleep,
+                    // switching modes). Falling back to the CPU would only make it permanent.
+                    retry_at = Instant::now() + Duration::from_secs(3);
+                    error = Some(format!("Waiting for the screen: {why}"));
+                } else if failures >= 2 {
                     failures = 0;
                     encoder += 1;
                     if encoder >= list.len() {
@@ -265,6 +273,11 @@ pub fn supervise(app: Arc<App>) {
 
         if session.as_ref().map(|s| &s.spec) != wanted.as_ref() {
             session.take().into_iter().for_each(Session::stop);
+            if let Some(w) = &wanted
+                && proven.is_some_and(|v| v != w.src.vendor)
+            {
+                (proven, encoder) = (None, 0); // moved to a monitor on another GPU
+            }
             if let Some(w) = wanted
                 && Instant::now() >= retry_at
             {
@@ -291,8 +304,9 @@ pub fn supervise(app: Arc<App>) {
             ring.spill = (cfg.bitrate() / 8 * seconds as u64 > MAX_MEMORY).then(|| spill.clone());
         }
         let live = session.as_ref().filter(|s| s.got_data.load(Ordering::Relaxed));
-        if live.is_some() {
+        if let Some(s) = live {
             error = None;
+            proven = Some(s.spec.src.vendor);
         }
         let enc = live.map(|s| encoders(s.spec.src.vendor).swap_remove(encoder)).map(|e| (e.name, e.gpu));
         app.set_status(|s| {
@@ -395,6 +409,7 @@ pub fn finish_recording(app: &App) -> Option<Result<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ring::Ring;
 
     fn src(w: u32, h: u32) -> Source {
         Source { adapter: 0, output: 0, vendor: 0, x: 0, y: 0, w, h }

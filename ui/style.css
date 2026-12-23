@@ -84,7 +84,7 @@ h1 { flex: 1; font: 700 26px/1.2 "SF Pro Display", "Segoe UI Variable Display", 
 .day { font-size: 14px; font-weight: 600; color: var(--dim); margin: 20px 0 10px; }
 .day:first-child { margin-top: 4px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 22px 18px; }
-.clip { text-align: left; min-width: 0; content-visibility: auto; contain-intrinsic-size: 236px 185px; }
+.clip { padding: 0; text-align: left; min-width: 0; content-visibility: auto; contain-intrinsic-size: 236px 185px; }
 .thumb { position: relative; aspect-ratio: 16/9; border-radius: 12px; overflow: hidden; background: var(--card); transition: transform .35s var(--ease), box-shadow .35s var(--ease); }
 .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity .25s; }
 .thumb img.ready { opacity: 1; }
@@ -121,7 +121,9 @@ kbd { font: inherit; font-weight: 600; background: var(--control); color: var(--
 .seg input:focus-visible + span { outline: 3px solid var(--blue); }
 .slide { display: flex; align-items: center; gap: 12px; flex: none; }
 .slide output { width: 58px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
-.slide input { width: 190px; accent-color: var(--blue); }
+.slide input[type=range] { appearance: none; width: 190px; height: 22px; background: none; }
+.slide input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(to right, var(--blue) var(--at), var(--control) 0); }
+.slide input::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; margin-top: -8px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px #0006, 0 0 0 .5px #0002; }
 .row input[type=text], .row select, #v-format { background: var(--control); border: 0; border-radius: 8px; padding: 6px 10px; max-width: 240px; }
 .key { min-width: 92px; }
 .key.listening { background: var(--blue); color: #fff; }

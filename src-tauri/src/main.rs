@@ -102,11 +102,6 @@ fn state(app: Shared) -> Value {
 }
 
 #[tauri::command(async)]
-fn buffered(app: Shared) -> f32 {
-    app.ring.lock().unwrap().seconds()
-}
-
-#[tauri::command(async)]
 fn set_config(app: Shared, config: Config) -> Reply<()> {
     let new = config.clamp();
     if !new.folder.is_absolute() {
@@ -311,7 +306,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, state, buffered, set_config, list_items, thumbnail, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
+            capture, state, set_config, list_items, thumbnail, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")

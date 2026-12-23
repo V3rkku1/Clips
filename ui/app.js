@@ -129,7 +129,7 @@ function renderLibrary() {
     const searching = $('search').value;
     const box = el('div', { className: 'empty' }, el('b', { textContent: searching ? 'No results' : 'Nothing here yet' }));
     if (searching) box.append(el('p', { textContent: `Nothing matches “${searching}”.` }));
-    else box.append(el('p', {}, 'Play a game and press ', el('kbd', { textContent: config.hotkeys.clip || 'Clip' }), ` to keep the last ${span(config.seconds)}.`));
+    else box.append(el('p', {}, 'Play a game and press ', el('kbd', { textContent: config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Clip' }), ` to keep the last ${span(config.seconds)}.`));
     return $('view').replaceChildren(box);
   }
   const groups = Map.groupBy(list, i => day(i.time));
@@ -271,11 +271,13 @@ const segment = (label, key, options) => el('div', { className: 'seg', role: 'ra
 const slider = (label, value, [min, max, step], show, change) => {
   const out = el('output', { textContent: show(value) });
   // min/max first: a range input clamps value to the limits it has at that moment.
-  return el('div', { className: 'slide' },
-    el('input', { type: 'range', min, max, step, value, ariaLabel: label, oninput: e => out.textContent = show(+e.target.value), onchange: e => change(+e.target.value) }), out);
+  const input = el('input', { type: 'range', min, max, step, value, ariaLabel: label, oninput: e => { out.textContent = show(+e.target.value); paint(e.target); }, onchange: e => change(+e.target.value) });
+  paint(input);
+  return el('div', { className: 'slide' }, input, out);
 };
+const paint = i => i.style.setProperty('--at', `${(i.value - i.min) / (i.max - i.min) * 100}%`);
 const percent = v => `${Math.round(v * 100)}%`;
-const volume = (label, v, change) => slider(label, v, [0, 2, .05], percent, change);
+const volume = (label, v, change) => slider(label, v, [.05, 2, .05], percent, change);
 
 const LENGTHS = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600];
 const EVENTS = { kill: 'Every kill', headshot: 'Headshot', knife: 'Knife kill', double: '2K', triple: '3K', quad: '4K', ace: 'Ace', mvp: 'MVP', win: 'Match win', death: 'Death' };
@@ -294,12 +296,13 @@ const chips = (key, names) => el('div', { className: 'chips' }, ...names.map(n =
   el('input', { type: 'checkbox', checked: config[key].includes(n), onchange: e => set({ [key]: e.target.checked ? [...config[key], n] : config[key].filter(x => x !== n) }) }),
   el('span', { textContent: EVENTS[n] }))));
 
+const keyName = k => k.replace(/Key|Digit/, '') || 'None';
 function hotkey(name, label) {
-  const b = el('button', { className: 'soft key', textContent: config.hotkeys[name] || 'None', ariaLabel: `${label} hotkey` });
+  const b = el('button', { className: 'soft key', textContent: keyName(config.hotkeys[name]), ariaLabel: `${label} hotkey` });
   b.onclick = () => {
     b.textContent = 'Press keys';
     b.classList.add('listening');
-    const done = () => { b.onkeydown = b.onblur = null; b.classList.remove('listening'); b.textContent = config.hotkeys[name] || 'None'; };
+    const done = () => { b.onkeydown = b.onblur = null; b.classList.remove('listening'); b.textContent = keyName(config.hotkeys[name]); };
     b.onblur = done;
     b.onkeydown = e => {
       e.preventDefault();
@@ -383,11 +386,14 @@ async function renderSettings() {
     const all = config.allAudio;
     const names = new Map(d.apps.map(a => [a.exe, a.name]));
     for (const exe of Object.keys(config.apps)) if (!names.has(exe)) names.set(exe, exe.replace(/\.exe$/, ''));
-    const app = ([exe, name]) => row(name, volume(`${name} volume`, config.apps[exe] ?? 0, x => set({ apps: { ...config.apps, [exe]: x } })), config.apps[exe] ? null : 'Not in clips');
+    const sound = (name, v, change) => row(name, el('div', { className: 'slide' },
+      v ? volume(`${name} volume`, v, change) : '',
+      toggle(`${name} in clips`, v > 0, on => { change(+on); drawDevices(d); })));
+    const app = ([exe, name]) => sound(name, config.apps[exe] ?? 0, x => set({ apps: { ...config.apps, [exe]: x } }));
     audio.replaceChildren(
       switchRow('Everything you hear', 'allAudio', 'Off: choose what goes into clips', true),
       ...(all ? [] : [
-        row('Game', volume('Game volume', config.gameVolume, x => set({ gameVolume: x }))),
+        sound('Game', config.gameVolume, x => set({ gameVolume: x })),
         ...[...names].map(app),
         row('Missing an app?', el('button', { className: 'soft', textContent: 'Refresh', onclick: loadDevices }), 'Apps show up here once they play a sound'),
       ]),
