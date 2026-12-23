@@ -161,7 +161,12 @@ fn list_items(app: Shared) -> Vec<Item> {
 
 #[tauri::command(async)]
 fn thumbnail(app: Shared, path: PathBuf) -> Reply<PathBuf> {
-    library::owned(&app, &path).and_then(|p| library::thumbnail(&app, &p)).map_err(text)
+    library::owned(&app, &path).and_then(|p| library::thumbnail(&app, &p, false)).map_err(text)
+}
+
+#[tauri::command(async)]
+fn filmstrip(app: Shared, path: PathBuf) -> Reply<PathBuf> {
+    library::owned(&app, &path).and_then(|p| library::thumbnail(&app, &p, true)).map_err(text)
 }
 
 #[tauri::command(async)]
@@ -306,7 +311,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, state, set_config, list_items, thumbnail, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
+            capture, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")

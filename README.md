@@ -11,7 +11,7 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 ## Install
 
-Open the latest run under **Actions > Windows**, download `Clips-installer`, unzip, run it. Windows 10 2004 or newer.
+Download the installer from **Releases** and run it. Windows 10 2004 or newer.
 SmartScreen warns because the installer is not signed.
 
 ## Files

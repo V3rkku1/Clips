@@ -19,7 +19,7 @@ const icon = name => {
 };
 const setIcon = (button, name) => button.querySelector('use').setAttribute('href', '#i-' + name);
 
-let config, status, items = [], page = { id: 'all' }, current = null;
+let config, status, items = [], shown = '', page = { id: 'all' }, current = null, filter = '', sort = 'time';
 
 let toastTimer;
 function toast(text) {
@@ -63,7 +63,12 @@ const PAGES = [
 ];
 
 async function refresh() {
-  items = await call('list_items');
+  const list = await call('list_items');
+  // Coming back to the window usually changes nothing: keep the page as it is.
+  const same = JSON.stringify([list, config.favorites]);
+  if (same === shown) return;
+  shown = same;
+  items = list;
   renderNav();
   if (page.id !== 'settings') renderLibrary();
 }
@@ -78,16 +83,17 @@ function renderNav() {
     return b;
   };
   $('nav').replaceChildren(...PAGES.map(button),
-    ...(games.length ? [el('h2', { textContent: 'Games' }), ...games.map(button)] : []),
-    el('h2', { textContent: 'App' }), button({ id: 'settings', name: 'Settings', icon: 'gear' }));
+    ...(games.length ? [el('h2', { textContent: 'Games' }), ...games.map(button)] : []));
+  $('nav-end').replaceChildren(
+    el('button', { onclick: () => call('reveal', { path: null }), title: 'Open the clips folder' }, icon('folder'),
+      el('span', { textContent: 'Open folder' }), el('small', { textContent: bytes(items.reduce((a, i) => a + i.size, 0)) })),
+    button({ id: 'settings', name: 'Settings', icon: 'gear' }));
 }
 
 function go(p) {
   page = p;
   $('search').value = '';
-  $('search-box').hidden = p.id === 'settings';
-  $('search-box').style.display = p.id === 'settings' ? 'none' : '';
-  $('title').textContent = p.name;
+  filter = '';
   $('view').scrollTop = 0;
   renderNav();
   p.id === 'settings' ? renderSettings() : renderLibrary();
@@ -151,13 +157,14 @@ function hero(i) {
       el('div', { className: 'meta' }, tile(i.game), `${i.game} · ${ago(i.time)} · ${time(i.seconds)}`),
       el('span', { className: 'primary' }, icon('play'), 'Watch')));
   preview(b, thumb, i);
+  b.oncontextmenu = e => openMenu(e, i);
   return b;
 }
 
 function card(i) {
   const t = tag(i);
   const thumb = el('div', { className: 'thumb' }, picture(i), t && el('span', { className: 'tag', textContent: t }), i.seconds && el('span', { className: 'badge', textContent: time(i.seconds) }));
-  if (config.favorites.includes(i.path)) {
+  if (isFavorite(i)) {
     const s = icon('star');
     s.classList.add('fav');
     thumb.append(s);
@@ -166,13 +173,28 @@ function card(i) {
     el('div', { className: 'about' }, tile(i.game), el('div', {},
       el('b', { textContent: label(i) }), el('small', { textContent: `${i.game} · ${ago(i.time)}` }))));
   preview(b, thumb, i);
-  return b;
+  const more = el('button', { className: 'icon more', ariaLabel: `Actions for ${label(i)}`, onclick: e => openMenu(e, i) }, icon('more'));
+  return el('div', { className: 'cell', oncontextmenu: e => openMenu(e, i) }, b, more);
 }
 
 function visible() {
   const words = $('search').value.toLowerCase().split(/\s+/);
   const test = page.test ?? (() => true);
-  return items.filter(i => test(i) && words.every(w => `${i.name} ${i.game}`.toLowerCase().includes(w)));
+  const list = items.filter(i => test(i) && (!filter || tag(i) === filter) && words.every(w => `${i.name} ${i.game}`.toLowerCase().includes(w)));
+  return sort === 'time' ? list : list.sort((a, b) => (b[sort] ?? 0) - (a[sort] ?? 0));
+}
+
+/** Title, one chip per kind of play on this page, and the sort order. */
+function bar() {
+  const here = items.filter(page.test);
+  const tags = Object.values(TAGS).filter(t => here.some(i => tag(i) === t)).reverse();
+  const chip = (value, text) => el('button', { className: 'chip', textContent: text, ariaPressed: String(filter === value), onclick: () => { filter = value; renderLibrary(); } });
+  return el('div', { className: 'bar' },
+    page.id.startsWith('game:') ? tile(page.name) : '',
+    el('h1', { textContent: page.name }),
+    tags.length ? el('div', { className: 'filters' }, chip('', 'All'), ...tags.map(t => chip(t, t))) : '',
+    el('select', { ariaLabel: 'Sort by', onchange: e => { sort = e.target.value; renderLibrary(); } },
+      ...[['time', 'Newest'], ['seconds', 'Longest'], ['size', 'Largest']].map(([value, text]) => el('option', { value, textContent: text, selected: sort === value }))));
 }
 
 function renderLibrary() {
@@ -183,14 +205,49 @@ function renderLibrary() {
     const box = el('div', { className: 'empty' }, el('b', { textContent: searching ? 'No results' : 'Nothing here yet' }));
     if (searching) box.append(el('p', { textContent: `Nothing matches “${searching}”.` }));
     else box.append(el('p', {}, 'Play a game and press ', el('kbd', { textContent: config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Clip' }), ` to keep the last ${span(config.seconds)}.`));
-    return $('view').replaceChildren(box);
+    return $('view').replaceChildren(bar(), box);
   }
-  const top = page.id === 'all' && !$('search').value && list.find(i => i.seconds);
-  const groups = Map.groupBy(list.filter(i => i !== top), i => day(i.time));
-  $('view').replaceChildren(...(top ? [hero(top)] : []), ...[...groups].flatMap(([d, l]) =>
-    [el('h2', { className: 'day', textContent: d }), el('div', { className: 'grid' }, ...l.map(card))]));
+  const top = page.id === 'all' && !$('search').value && !filter && sort === 'time' && list.find(i => i.seconds);
+  const groups = Map.groupBy(list.filter(i => i !== top), i => sort === 'time' ? day(i.time) : '');
+  $('view').replaceChildren(bar(), ...(top ? [hero(top)] : []), ...[...groups].flatMap(([d, l]) =>
+    [d && el('h2', { className: 'day', textContent: d }), el('div', { className: 'grid' }, ...l.map(card))]));
 }
-$('search').oninput = renderLibrary;
+$('search').oninput = () => {
+  if (page.id === 'settings') { const text = $('search').value; go(PAGES[0]); $('search').value = text; }
+  renderLibrary();
+};
+
+// ---------- Things to do with a clip ----------
+
+const isFavorite = i => config.favorites.includes(i.path);
+async function favorite(i) {
+  await save({ favorites: isFavorite(i) ? config.favorites.filter(p => p !== i.path) : [...config.favorites, i.path] });
+  if (!$('viewer').open) refresh();
+}
+const reveal = i => call('reveal', { path: i.path });
+const copy = async i => { await call('copy_item', { path: i.path }); toast('Copied. Paste it in any chat.'); };
+const remove = async i => { await call('delete_item', { path: i.path }); toast('Moved to Recycle Bin'); };
+
+function openMenu(e, i) {
+  e.preventDefault();
+  e.stopPropagation();
+  const entry = (name, text, run) => el('button', { role: 'menuitem', onclick: () => { $('menu').hidePopover(); run(i); } }, icon(name), text);
+  $('menu').replaceChildren(
+    entry('star', isFavorite(i) ? 'Remove favorite' : 'Favorite', favorite),
+    entry('copy', 'Copy file', copy),
+    entry('folder', 'Show in folder', reveal),
+    entry('trash', 'Delete', async x => { await remove(x); refresh(); }));
+  $('menu').showPopover();
+  // A keyboard click has no pointer position: hang the menu on the button instead.
+  const at = e.target.getBoundingClientRect(), m = $('menu').getBoundingClientRect();
+  $('menu').style.left = Math.min(e.clientX || at.left, innerWidth - m.width - 8) + 'px';
+  $('menu').style.top = Math.min(e.clientY || at.bottom, innerHeight - m.height - 8) + 'px';
+  $('menu').firstChild.focus();
+}
+$('menu').onkeydown = e => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key], all = [...$('menu').children];
+  if (step) { e.preventDefault(); all.at((all.indexOf(document.activeElement) + step) % all.length).focus(); }
+};
 
 // ---------- Viewer ----------
 
@@ -204,7 +261,9 @@ function openViewer(i) {
   $('v-name').value = i.name;
   $('v-tile').replaceChildren(tile(i.game));
   $('v-info').replaceChildren(el('b', { textContent: i.game }), el('small', { textContent: `${ago(i.time)} · ${bytes(i.size)}` }));
-  $('v-fav').classList.toggle('on', config.favorites.includes(i.path));
+  $('v-fav').classList.toggle('on', isFavorite(i));
+  $('v-prev').disabled = !neighbor(-1);
+  $('v-next').disabled = !neighbor(1);
   $('stage').classList.remove('fill');
   $('v-fit').classList.remove('on');
   const src = convertFileSrc(i.path);
@@ -220,6 +279,9 @@ function openViewer(i) {
     video.onpause = () => setIcon($('v-play'), 'play');
     video.onerror = () => toast('This video cannot be played');
     drawTrim();
+    $('track').style.backgroundImage = '';
+    // Pictures along the timeline. Long recordings would take too long to scan.
+    if (i.seconds < 300) invoke('filmstrip', { path: i.path }).then(p => { if (current === i) $('track').style.backgroundImage = `url("${convertFileSrc(p)}")`; }, () => {});
   }
   if (!$('viewer').open) $('viewer').showModal();
   $('v-close').focus();
@@ -259,18 +321,18 @@ $('v-mute').onclick = e => { video.muted = !video.muted; e.currentTarget.classLi
 $('v-fit').onclick = e => e.currentTarget.classList.toggle('on', $('stage').classList.toggle('fill'));
 $('v-full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('stage').requestFullscreen();
 $('v-close').onclick = () => $('viewer').close();
-$('v-reveal').onclick = () => call('reveal', { path: current.path });
-$('v-copy').onclick = async () => { await call('copy_item', { path: current.path }); toast('Copied. Paste it in any chat.'); };
-$('v-fav').onclick = async () => {
-  const on = !config.favorites.includes(current.path);
-  await save({ favorites: on ? [...config.favorites, current.path] : config.favorites.filter(p => p !== current.path) });
-  $('v-fav').classList.toggle('on', on);
-};
+$('v-reveal').onclick = () => reveal(current);
+$('v-copy').onclick = () => copy(current);
+$('v-fav').onclick = async () => { await favorite(current); $('v-fav').classList.toggle('on', isFavorite(current)); };
+const neighbor = step => { const list = visible(); return list[list.findIndex(i => i.path === current.path) + step]; };
+const move = step => { const next = neighbor(step); if (next) openViewer(next); };
+$('v-prev').onclick = () => move(-1);
+$('v-next').onclick = () => move(1);
 // The video keeps the file open on Windows: let go of it before the file moves.
 const release = () => { if (video) { video.pause(); video.removeAttribute('src'); video.load(); video = null; } };
 $('v-delete').onclick = async () => {
   release();
-  try { await call('delete_item', { path: current.path }); toast('Moved to Recycle Bin'); } finally { $('viewer').close(); }
+  try { await remove(current); } finally { $('viewer').close(); }
 };
 $('v-name').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } };
 $('v-name').onchange = async () => {
@@ -299,10 +361,8 @@ document.onkeydown = e => {
   if (!$('viewer').open || e.target.matches('#v-name, select')) return;
   const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
   if (e.key === ' ' && video && !e.target.matches('button')) { e.preventDefault(); playPause(); }
-  else if (step && !e.target.matches('input')) {
-    const list = visible(), next = list[list.findIndex(i => i.path === current.path) + step];
-    if (next) openViewer(next);
-  } else if (e.key === 'Delete') $('v-delete').click();
+  else if (step && !e.target.matches('input')) move(step);
+  else if (e.key === 'Delete') $('v-delete').click();
 };
 
 // ---------- Settings ----------
@@ -381,6 +441,7 @@ async function renderSettings() {
   const audio = el('div', { className: 'group' }), games = el('div', { className: 'group' });
 
   v.replaceChildren(el('div', { className: 'settings' },
+    el('h1', { textContent: 'Settings' }),
     title('Clips'),
     group(
       switchRow('Instant replay', 'enabled', 'Keeps the last moments ready to save'),
@@ -482,11 +543,13 @@ let devices = { apps: [], mics: [], programs: [] };
 
 // ---------- Status ----------
 
+const ENCODERS = { h264_nvenc: 'NVIDIA GPU', h264_amf: 'AMD GPU', h264_qsv: 'Intel GPU', h264_mf: 'GPU', libx264: 'CPU (no GPU encoder)' };
 function renderStatus() {
   const s = status;
+  $('live').title = s.error ?? '';
   $('dot').className = s.recording ? 'rec' : s.error ? 'bad' : s.buffering ? 'on' : '';
   $('live-title').textContent = s.recording ? 'Recording' : s.game ?? (s.buffering ? 'Desktop' : config.enabled ? 'Waiting for a game' : 'Replay is off');
-  $('live-text').textContent = s.error ?? (s.buffering ? `Ready · ${s.gpu ? 'GPU' : 'CPU, no GPU encoder found'} · ${s.encoder}` : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
+  $('live-text').textContent = s.error ?? (s.buffering ? `Ready · ${ENCODERS[s.encoder] ?? s.encoder}` : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
   $('live-key').textContent = keyName(config.hotkeys.clip);
   $('live-key').hidden = !config.hotkeys.clip;
   document.querySelector('[data-capture=clip]').disabled = !s.buffering;

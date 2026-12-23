@@ -22,27 +22,29 @@
   <symbol id="i-fit" viewBox="0 0 20 20"><rect x="2.500" y="4.500" width="15" height="11" rx="2"/><path d="M7 8 5 10l2 2M13 8l2 2-2 2M5 10h10"/></symbol>
   <symbol id="i-full" viewBox="0 0 20 20"><path d="M7.500 3.500h-4v4M12.500 3.500h4v4M7.500 16.500h-4v-4M12.500 16.500h4v-4"/></symbol>
   <symbol id="i-sound" viewBox="0 0 20 20"><path d="M3 8v4h3l4 3.500v-11L6 8zM13 7.500a3.500 3.500 0 0 1 0 5M15 5a7 7 0 0 1 0 10"/></symbol>
+  <symbol id="i-back" viewBox="0 0 20 20"><path d="m12 4.500-5.500 5.500 5.500 5.500"/></symbol>
+  <symbol id="i-next" viewBox="0 0 20 20"><path d="m8 4.500 5.500 5.500L8 15.500"/></symbol>
+  <symbol id="i-more" viewBox="0 0 20 20"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" stroke-width="2.600"/></symbol>
   <symbol id="i-x" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></symbol>
 </svg>
 
 <aside>
   <div class="brand" data-tauri-drag-region><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.500 4v12M8 4.500v11l9-5.500z"/></svg>Clips</div>
   <nav id="nav" aria-label="Library"></nav>
-  <section id="live" aria-live="polite">
-    <div class="live-row"><i id="dot"></i><b id="live-title"></b></div>
-    <p id="live-text"></p>
-    <div class="live-actions">
-      <button class="primary" data-capture="clip">Clip it <kbd id="live-key"></kbd></button>
-      <button class="icon" data-capture="screenshot" title="Screenshot" aria-label="Screenshot"><svg><use href="#i-camera"/></svg></button>
-      <button class="icon" id="rec" data-capture="record" title="Record" aria-label="Start or stop recording"><svg><use href="#i-record"/></svg></button>
-    </div>
-  </section>
+  <nav id="nav-end" aria-label="App"></nav>
 </aside>
 
 <main>
   <header data-tauri-drag-region>
-    <h1 id="title" data-tauri-drag-region></h1>
-    <label class="search" id="search-box"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search" aria-label="Search clips"></label>
+    <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search clips and games" aria-label="Search clips and games"></label>
+    <div class="gap" data-tauri-drag-region></div>
+    <section id="live" aria-label="Recorder">
+      <i id="dot"></i>
+      <div role="status"><b id="live-title"></b><small id="live-text"></small></div>
+      <button class="icon" data-capture="screenshot" title="Screenshot" aria-label="Screenshot"><svg><use href="#i-camera"/></svg></button>
+      <button class="icon" id="rec" data-capture="record" title="Record" aria-label="Start or stop recording"><svg><use href="#i-record"/></svg></button>
+      <button class="primary" data-capture="clip">Clip it <kbd id="live-key"></kbd></button>
+    </section>
     <div class="window">
       <button data-window="minimize" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
       <button data-window="toggleMaximize" aria-label="Maximize"><svg viewBox="0 0 12 12"><rect x="2.500" y="2.500" width="7" height="7" rx="1"/></svg></button>
@@ -52,8 +54,12 @@
   <div id="view" tabindex="-1"></div>
 </main>
 
+<div id="menu" popover role="menu"></div>
+
 <dialog id="viewer" aria-label="Clip">
   <div class="v-main">
+    <button class="step" id="v-prev" aria-label="Newer clip"><svg><use href="#i-back"/></svg></button>
+    <button class="step" id="v-next" aria-label="Older clip"><svg><use href="#i-next"/></svg></button>
     <div id="stage"></div>
     <div id="trim">
       <button class="icon" id="v-play" aria-label="Play or pause"><svg><use href="#i-play"/></svg></button>

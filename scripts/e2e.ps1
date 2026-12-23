@@ -1,0 +1,125 @@
+# Runs the built app against stand-in games: windows whose exe names and paths match CS2 and VALORANT.
+# Checks detection, capture, auto clips, the hotkey and the window. Real games cannot run on a build server.
+param([Parameter(Mandatory)][string]$Exe)
+$ErrorActionPreference = 'Stop'
+$root = "$env:RUNNER_TEMP\e2e"; $out = "$root\out"; $lib = "$root\library"
+New-Item -ItemType Directory -Force $out, $lib | Out-Null
+$ffmpeg = Join-Path (Split-Path (Resolve-Path $Exe)) 'ffmpeg.exe'
+
+$source = @'
+using System; using System.Drawing; using System.Windows.Forms; using System.Runtime.InteropServices;
+class Game : Form {
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  readonly DateTime start = DateTime.Now; readonly bool feed;
+  Game(bool feed) {
+    this.feed = feed; FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Maximized;
+    TopMost = true; DoubleBuffered = true; BackColor = Color.FromArgb(70, 110, 100);
+    var t = new Timer { Interval = 33 }; t.Tick += delegate { Invalidate(); }; t.Start();
+    Shown += delegate { SetForegroundWindow(Handle); Activate(); };
+  }
+  void Line(Graphics g, int row, string killer, string victim) {
+    using (var f = new Font("Segoe UI", Height / 60f, FontStyle.Bold, GraphicsUnit.Pixel)) {
+      float y = Height * (.10f + row * .045f), x = Width * .70f;
+      g.FillRectangle(new SolidBrush(Color.FromArgb(60, 130, 115)), x - 8, y - 4, Width * .28f, Height * .035f);
+      g.DrawString(killer, f, Brushes.White, x, y); g.DrawString(victim, f, Brushes.White, x + Width * .15f, y);
+    }
+  }
+  protected override void OnPaint(PaintEventArgs e) {
+    double s = (DateTime.Now - start).TotalSeconds; var g = e.Graphics;
+    g.FillRectangle(Brushes.Red, 0, Height / 2, Width / 3, Height / 6);
+    g.FillRectangle(Brushes.Lime, Width / 3, Height / 2, Width / 3, Height / 6);
+    g.FillRectangle(Brushes.Blue, Width * 2 / 3, Height / 2, Width / 3, Height / 6);
+    g.FillEllipse(Brushes.Orange, (float)(s * 200 % Width), Height * .75f, 60, 60);
+    if (!feed) return;
+    if (s > 14 && s < 20) Line(g, 0, "Team Mate", "Enemy Sage");
+    if (s > 16 && s < 22) Line(g, 1, "Player One", "Enemy Jett");
+    if (s > 19 && s < 25) Line(g, 2, "Player One", "Sova Main");
+  }
+  [STAThread] static void Main(string[] a) { Application.Run(new Game(a.Length > 0)); }
+}
+'@
+$cs2 = "$root\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
+$val = "$root\Riot\VALORANT-Win64-Shipping.exe"
+New-Item -ItemType Directory -Force (Split-Path $cs2), (Split-Path $val) | Out-Null
+Add-Type -TypeDefinition $source -OutputAssembly $cs2 -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing
+Copy-Item $cs2 $val
+
+$config = "$env:APPDATA\com.v3rkku1.clips"
+New-Item -ItemType Directory -Force $config | Out-Null
+$json = @{ folder = $lib; seconds = 5; fps = 30; height = 720; before = 5; after = 3; valorantName = 'Player One'; sound = $false } | ConvertTo-Json
+[IO.File]::WriteAllText("$config\config.json", $json) # Set-Content would add a BOM
+
+function Wait-File($pattern, $seconds) {
+  for ($i = 0; $i -lt $seconds * 10; $i++) {
+    $f = Get-ChildItem $lib -Recurse -Filter $pattern | Where-Object Length -gt 1000 | Select-Object -First 1
+    if ($f) { return $f }
+    Start-Sleep -Milliseconds 100
+  }
+  Get-ChildItem $lib -Recurse | ForEach-Object FullName | Out-Host
+  throw "No file like $pattern after $seconds s"
+}
+function Save-Screen($name) {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+  [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+  $bmp.Save("$out\$name.png")
+}
+function Send-Kills($n) {
+  $body = @{ provider = @{ steamid = '1' }; map = @{ phase = 'live' }; player = @{ steamid = '1'; team = 'CT'; state = @{ round_kills = $n; round_killhs = 0 }; match_stats = @{ deaths = 0; mvps = 0 } } } | ConvertTo-Json -Depth 5
+  Invoke-WebRequest http://127.0.0.1:38476 -Method Post -Body $body -UseBasicParsing | Out-Null
+}
+Add-Type -Name Keys -Namespace Win -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);'
+
+$app = Start-Process $Exe -ArgumentList '--hidden' -PassThru -RedirectStandardError "$out\app.log"
+$games = @()
+try {
+  "--- CS2"
+  $games += $g = Start-Process $cs2 -PassThru
+  Start-Sleep 14
+  Save-Screen cs2
+  $cpu = (Get-Process clips).CPU; Start-Sleep 5
+  Get-Process clips, ffmpeg -ErrorAction SilentlyContinue | Select-Object Name, @{n='MB'; e={[int]($_.PrivateMemorySize64 / 1MB)}}, CPU | Out-Host
+  "clips.exe CPU while buffering: {0:p2} of one core" -f (((Get-Process clips).CPU - $cpu) / 5) | Out-Host
+
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  [Win.Keys]::keybd_event(0x77, 0, 0, 0); [Win.Keys]::keybd_event(0x77, 0, 2, 0)
+  $clip = Wait-File 'Clip *.mp4' 10
+  "F8 to file: $($watch.ElapsedMilliseconds) ms" | Out-Host
+
+  0, 1, 2, 3 | ForEach-Object { Send-Kills $_; Start-Sleep -Milliseconds 700 }
+  $triple = Wait-File 'Triple Kill *.mp4' 15
+  if (Get-ChildItem $lib -Recurse -Filter 'Double Kill*') { throw 'One play gave two clips' }
+  [Win.Keys]::keybd_event(0x78, 0, 0, 0); [Win.Keys]::keybd_event(0x78, 0, 2, 0)
+  Wait-File 'Screenshot *.png' 10 | Out-Null
+  $g.Kill()
+
+  "--- VALORANT"
+  $games += $g = Start-Process $val -ArgumentList feed -PassThru
+  Start-Sleep 20
+  Save-Screen valorant
+  $double = Wait-File 'Double Kill *.mp4' 25
+  $g.Kill()
+
+  "--- Window"
+  Start-Process $Exe # second start only opens the window
+  Start-Sleep 8
+  Save-Screen window
+  if ($app.HasExited) { throw 'The app closed' }
+
+  Start-Sleep 1
+  foreach ($f in $clip, $triple, $double) {
+    $ErrorActionPreference = 'Continue'
+    $info = & $ffmpeg -hide_banner -i $f.FullName 2>&1 | Out-String
+    $f.FullName.Substring($lib.Length) + "`n" + (($info -split "`n" | Select-String 'Duration|Stream') -join "`n") | Out-Host
+    & $ffmpeg -v error -y -ss 2 -i $f.FullName -frames:v 1 "$out\$($f.BaseName).png" 2>&1 | Out-Null
+    $ErrorActionPreference = 'Stop'
+    if ($info -notmatch '1280x720' -or $info -notmatch 'Audio: aac') { throw "Bad clip: $($f.Name)" }
+  }
+  if ($double.FullName -notlike '*\VALORANT\Clips\*' -or $triple.FullName -notlike '*\Counter-Strike 2\Clips\*') { throw 'Wrong folder' }
+  "ALL GOOD"
+} finally {
+  $games + $app | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Kill() }
+  Start-Sleep 1
+  Get-Content "$out\app.log" -ErrorAction SilentlyContinue | Select-Object -Last 30 | Out-Host
+}

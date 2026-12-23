@@ -163,6 +163,7 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64) ->
         "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
         "-f", "mpegts", "pipe:1",
     ]);
+    sys::high_priority(&mut c);
     c
 }
 

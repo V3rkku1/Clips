@@ -131,7 +131,7 @@ pub fn start(app: Arc<App>, mut pipe: ChildStdin, t0: Instant) {
             if pipe.write_all(&pcm).is_err() {
                 return;
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(Duration::from_millis(20));
         }
     });
 }

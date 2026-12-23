@@ -1,6 +1,6 @@
 //! Clips on disk: <folder>/<Game>/<Clips|Screenshots|Recordings>/<what> <date>.<ext>
 //! The folders are the database; nothing breaks when files are moved by hand.
-use crate::{App, recorder};
+use crate::{App, recorder, sys};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -97,19 +97,31 @@ pub fn owned(app: &App, path: &Path) -> Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-pub fn thumbnail(app: &App, path: &Path) -> Result<PathBuf> {
+/// Cached picture of a clip: one frame, or ten side by side for the timeline.
+pub fn thumbnail(app: &App, path: &Path, strip: bool) -> Result<PathBuf> {
     let meta = path.metadata()?;
     let mut h = DefaultHasher::new();
     (path, meta.len(), meta.modified()?).hash(&mut h);
     let dir = app.cache.join("thumbs");
-    let out = dir.join(format!("{:016x}.jpg", h.finish()));
+    let out = dir.join(format!("{:016x}{}.jpg", h.finish(), if strip { "-strip" } else { "" }));
     if !out.exists() {
         fs::create_dir_all(&dir)?;
         let mut c = recorder::ffmpeg();
-        if let Some(d) = duration(path) {
-            c.args(["-ss", &format!("{:.2}", d / 2.0)]);
-        }
-        c.arg("-i").arg(path).args(["-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4"]).arg(&out);
+        let length = duration(path);
+        let filter = match length {
+            // Keyframes only: ten times less to decode.
+            Some(d) if strip => {
+                c.args(["-skip_frame", "nokey"]);
+                // The last keyframe is up to a second before the end.
+                format!("fps=10/{:.3}:round=up,scale=128:72,tile=10x1", (d - 1.0).max(0.5))
+            }
+            _ => {
+                c.args(["-ss", &format!("{:.2}", length.unwrap_or(0.0) / 2.0)]);
+                "scale=640:-2".into()
+            }
+        };
+        c.arg("-i").arg(path).args(["-frames:v", "1", "-vf", &filter, "-q:v", "4"]).arg(&out);
+        sys::low_priority(&mut c);
         recorder::run(c)?;
     }
     Ok(out)
@@ -177,6 +189,7 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         c.arg("-an");
     }
     c.args(["-movflags", "+faststart"]).arg(&out);
+    sys::low_priority(&mut c);
     if let Err(e) = recorder::run(c) {
         let _ = fs::remove_file(&out);
         return Err(e);

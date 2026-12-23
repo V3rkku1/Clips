@@ -98,7 +98,7 @@ mod win {
             System::{
                 Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
                 Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
-                Threading::{CREATE_NO_WINDOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+                Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
             },
             UI::WindowsAndMessaging::{EnumWindows, GetClientRect, GetForegroundWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible},
         },
@@ -107,6 +107,16 @@ mod win {
 
     pub fn hide_console(c: &mut Command) {
         c.creation_flags(CREATE_NO_WINDOW.0);
+    }
+
+    /// Editing and thumbnails must never take CPU time from the game.
+    pub fn low_priority(c: &mut Command) {
+        c.creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0);
+    }
+
+    /// Capture needs little CPU but needs it on time, also when a game uses every core.
+    pub fn high_priority(c: &mut Command) {
+        c.creation_flags(CREATE_NO_WINDOW.0 | ABOVE_NORMAL_PRIORITY_CLASS.0);
     }
 
     fn exe_path(pid: u32) -> Option<String> {
@@ -364,6 +374,8 @@ mod stub {
     };
 
     pub fn hide_console(_: &mut Command) {}
+    pub fn low_priority(_: &mut Command) {}
+    pub fn high_priority(_: &mut Command) {}
     pub fn detect(_: &Config, _: Option<&Game>) -> Option<Game> {
         Some(Game { name: "Counter-Strike 2".into(), pid: 1, hwnd: 0 })
     }
