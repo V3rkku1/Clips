@@ -159,6 +159,10 @@ mod win {
         let pid = window_pid(hwnd);
         // Splash screens and launchers are small; wait for a real game window.
         let big = client(hwnd).is_some_and(|(_, w, h)| w >= 640 && h >= 480);
+        // Runs every second: the game that is already known needs no second look.
+        if big && let Some(g) = current.filter(|g| g.pid == pid) {
+            return Some(Game { hwnd: hwnd.0 as isize, ..g.clone() });
+        }
         // Anti-cheat may refuse the path. The bare file name is public.
         let path = || exe_path(pid).or_else(|| processes().into_iter().find(|p| p.0 == pid).map(|p| p.2));
         if big && let Some(name) = path().and_then(|p| game_name(&p, &cfg.games)) {

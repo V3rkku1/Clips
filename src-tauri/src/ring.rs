@@ -83,8 +83,9 @@ impl Ring {
     /// Close the current chunk and drop whatever is older than `keep`.
     fn cut(&mut self, now: Instant) {
         let Some(start) = self.cur_start.take() else { return };
-        let data = std::mem::take(&mut self.cur);
+        let mut data = std::mem::take(&mut self.cur);
         self.cur.reserve(data.len());
+        data.shrink_to_fit(); // growing doubles the space, and a chunk stays for minutes
         if let Some(f) = &mut self.recording
             && let Err(e) = f.write_all(&data)
         {
@@ -216,6 +217,7 @@ mod tests {
     fn keeps_only_the_requested_past() {
         let (r, now) = filled(None);
         assert_eq!(r.chunks.len(), 5);
+        assert!(r.chunks.iter().all(|c| matches!(&*c.1, Chunk::Mem(b) if b.capacity() == b.len())), "no unused memory");
         let b = bytes(&r.last(Duration::from_secs(3), now));
         // tables + 2 full chunks + the unfinished chunk without its last frame
         assert_eq!(b.len(), PACKET * (2 + 4 + 1));

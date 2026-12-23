@@ -359,7 +359,9 @@ pub fn run(mut c: Command) -> Result<()> {
 
 /// Lossless: the ring already holds H.264 and AAC, only the container changes.
 pub fn remux(input: impl FnOnce(&mut dyn Write) -> std::io::Result<()>, out: &Path) -> Result<()> {
-    let mut child = ffmpeg()
+    let mut c = ffmpeg();
+    sys::low_priority(&mut c); // a clip is saved in the middle of a fight
+    let mut child = c
         .args(["-fflags", "+discardcorrupt", "-f", "mpegts", "-i", "pipe:0", "-map", "0", "-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
         .arg(out)
         .stdin(Stdio::piped())
@@ -402,6 +404,7 @@ pub fn screenshot(app: &App) -> Result<PathBuf> {
 /// Raw RGB frames of one screen area, four times a second.
 pub fn watch_area(src: &Source, w: u32, h: u32) -> Result<Child> {
     let mut c = ffmpeg();
+    sys::low_priority(&mut c);
     let screen = grab(&mut c, 0, src, 4, false);
     c.args(["-filter_complex", &format!("{screen},{}scale={w}:{h}:flags=lanczos,format=rgb24", download()), "-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
     Ok(c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?)
