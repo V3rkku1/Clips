@@ -123,7 +123,7 @@ function pump() {
 const seen = new IntersectionObserver(entries => {
   for (const e of entries) if (e.isIntersecting) { seen.unobserve(e.target); queue.push(e.target); }
   pump();
-}, { root: $('view'), rootMargin: '200px' });
+}, { scrollMargin: '200px' });
 
 function day(ms) {
   const d = new Date(ms), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 864e5);
