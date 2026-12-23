@@ -74,7 +74,10 @@ function Send-Kills($n, $mode = 'competitive') {
   $body = @{ provider = @{ steamid = '1' }; map = @{ phase = 'live'; mode = $mode; name = 'de_mirage' }; player = @{ steamid = '1'; team = 'CT'; state = @{ round_kills = $n; round_killhs = 0 }; match_stats = @{ deaths = 0; mvps = 0 }; weapons = @{ weapon_0 = @{ name = 'weapon_ak47'; type = 'Rifle'; state = 'active' } } } } | ConvertTo-Json -Depth 5
   Invoke-WebRequest http://127.0.0.1:38476 -Method Post -Body $body -UseBasicParsing | Out-Null
 }
-Add-Type -Name Keys -Namespace Win -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);'
+Add-Type -Name Keys -Namespace Win -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(IntPtr c, string title);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);'
 
 $app = Start-Process $Exe -ArgumentList '--hidden' -PassThru -RedirectStandardError "$out\app.log"
 $games = @()
@@ -116,21 +119,25 @@ try {
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = New-Object Drawing.Bitmap $screen.Width, $screen.Height
   $gfx = [Drawing.Graphics]::FromImage($bmp)
-  foreach ($round in 'First', 'Second') {
+  foreach ($round in 1..5) { # slow or stuck starts do not happen every time
     Start-Process $Exe # a second start only opens the window
     $white = 0; $looks = 0; $shown = $null; $watch = [Diagnostics.Stopwatch]::StartNew()
     while ($watch.Elapsed.TotalSeconds -lt 40 -and (-not $shown -or $watch.ElapsedMilliseconds -lt $shown + 3000)) {
       $gfx.CopyFromScreen(0, 0, 0, 0, $bmp.Size); $looks++
       $points = foreach ($x in .3, .5, .7) { foreach ($y in .4, .6) { $bmp.GetPixel([int]($screen.Width * $x), [int]($screen.Height * $y)) } }
       if (-not ($points | Where-Object { $_.R -lt 240 -or $_.G -lt 240 -or $_.B -lt 240 })) { $white++ }
-      $app.Refresh()
-      # Only a visible window counts as the main window.
-      if (-not $shown -and $app.MainWindowHandle -ne 0) { $shown = $watch.ElapsedMilliseconds }
+      # By title: MainWindowHandle finds a helper window that is always "visible".
+      $w = [Win.Keys]::FindWindow([IntPtr]::Zero, 'Clips')
+      if (-not $shown -and [Win.Keys]::IsWindowVisible($w)) { $shown = $watch.ElapsedMilliseconds }
     }
     if (-not $shown) { Save-Screen window; throw 'The window never appeared' }
-    "$round window after $shown ms, $looks looks, $white white" | Out-Host
+    "Window $round after $shown ms, $looks looks, $white white" | Out-Host
     if ($white) { throw 'The window flashed white' }
-    if ($round -eq 'First') { $app.CloseMainWindow() | Out-Null; Start-Sleep 3 }
+    if ($round -lt 5) {
+      [Win.Keys]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # WM_CLOSE
+      Start-Sleep 2
+      if ([Win.Keys]::IsWindowVisible([Win.Keys]::FindWindow([IntPtr]::Zero, 'Clips'))) { throw 'The window did not close' }
+    }
   }
   Save-Screen window
   if ($app.HasExited) { throw 'The app closed' }
