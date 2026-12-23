@@ -591,7 +591,9 @@ mod tests {
             let port = feed.local_addr().unwrap().port();
             let picture = thread::spawn(move || {
                 let mut rgb = vec![0; killfeed::area(source.w, source.h).1 as usize * killfeed::HEIGHT * 3];
-                feed.accept().unwrap().0.read_exact(&mut rgb).is_ok()
+                let mut from = feed.accept().unwrap().0;
+                // Read to the end like the app does: ffmpeg stops when nobody listens.
+                (0..).take_while(|_| from.read_exact(&mut rgb).is_ok()).count()
             });
             let mut child = capture_command(&s, enc, epoch, 100.0, Some(port)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             let (mut pipe, t0) = (child.stdin.take().unwrap(), Instant::now());
@@ -635,7 +637,8 @@ mod tests {
             }
             let path = std::env::temp_dir().join(format!("clips-capture-{}.mp4", std::process::id()));
             remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path, &library::labels(&s.tracks, "")).unwrap();
-            assert!(picture.join().unwrap(), "the kill feed has to come out of the same capture");
+            let pictures = picture.join().unwrap();
+            assert!((8..40).contains(&pictures), "{pictures}: the kill feed has to come out of the same capture");
             assert_eq!(library::details(&path).unwrap().tracks, ["Game", "Microphone", "Discord"]);
             let info = ffmpeg().args(["-loglevel", "info", "-i"]).arg(&path).output().unwrap();
             let info = String::from_utf8_lossy(&info.stderr).into_owned();
