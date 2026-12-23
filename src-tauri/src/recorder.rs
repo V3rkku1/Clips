@@ -386,12 +386,12 @@ pub fn screenshot(app: &App) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Grayscale frames of one screen area, twice a second, for text recognition.
+/// Raw RGB frames of one screen area, four times a second.
 pub fn watch_area(src: &Source, w: u32, h: u32) -> Result<Child> {
     let mut c = ffmpeg();
-    let screen = grab(&mut c, 0, src, 2, false);
-    c.args(["-filter_complex", &format!("{screen},{}scale={w}:{h}:flags=lanczos,format=gray", download()), "-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
-    Ok(c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?)
+    let screen = grab(&mut c, 0, src, 4, false);
+    c.args(["-filter_complex", &format!("{screen},{}scale={w}:{h}:flags=lanczos,format=rgb24", download()), "-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
+    Ok(c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?)
 }
 
 pub fn toggle_recording(app: &App) -> Result<Option<PathBuf>> {

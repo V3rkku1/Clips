@@ -1,6 +1,6 @@
 [package]
 name = "clips"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [build-dependencies]
@@ -21,10 +21,6 @@ trash = "5"
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
 windows = { version = "0.62", features = [
-  "Globalization",
-  "Graphics_Imaging",
-  "Media_Ocr",
-  "Storage_Streams",
   "Win32_Foundation",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",

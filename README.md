@@ -34,7 +34,7 @@ Videos/Clips/
 ## Auto clips
 
 - **CS2** reports events itself through Valve's Game State Integration. Clips writes `gamestate_integration_clips.cfg` into the CS2 `cfg` folder. Restart CS2 once after the first start.
-- **VALORANT** has no such interface. Clips reads the kill feed off the screen with Windows text recognition, so enter your in-game name in Settings. It does not touch the game process. Kills less than 25 s apart count as one streak.
+- **VALORANT** has no such interface. Clips finds your own kills in the kill feed by the yellow frame the game draws around your portrait. No name needed, and it does not touch the game process. Keep the kill feed visible. Kills less than 35 s apart count as one streak.
 
 - **League of Legends** reports events through Riot's official Live Client Data API on your PC. Nothing to set up.
 

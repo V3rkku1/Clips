@@ -4,7 +4,7 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **CS2 auto clips:** start Clips once, then restart CS2.
 
-**VALORANT auto clips:** enter your in-game name in Settings, without the #tag. The kill feed is read off the screen. This was tested on a stand-in window, not yet in a live match.
+**VALORANT auto clips:** work by themselves, no name needed. Keep the kill feed visible. Deathmatch and other arcade modes are off until you turn them on in Settings.
 
 **League of Legends auto clips:** work by themselves.
 

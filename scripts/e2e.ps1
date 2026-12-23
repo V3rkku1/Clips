@@ -17,11 +17,16 @@ class Game : Form {
     var t = new Timer { Interval = 33 }; t.Tick += delegate { Invalidate(); }; t.Start();
     Shown += delegate { SetForegroundWindow(Handle); Activate(); };
   }
-  void Line(Graphics g, int row, string killer, string victim) {
-    using (var f = new Font("Segoe UI", Height / 60f, FontStyle.Bold, GraphicsUnit.Pixel)) {
-      float y = Height * (.10f + row * .045f), x = Width * .70f;
-      g.FillRectangle(new SolidBrush(Color.FromArgb(60, 130, 115)), x - 8, y - 4, Width * .28f, Height * .035f);
-      g.DrawString(killer, f, Brushes.White, x, y); g.DrawString(victim, f, Brushes.White, x + Width * .15f, y);
+  // Colors and sizes measured on real matches at 720p: your own portrait has a yellow frame.
+  void Line(Graphics g, int row, string killer, string victim, bool mine) {
+    float u = Height / 720f, h = 22 * u, y = (64 + row * 26) * u, end = Width - 11 * u, x = end - 290 * u, split = end - 90 * u;
+    using (var f = new Font("Segoe UI", 11 * u, FontStyle.Bold, GraphicsUnit.Pixel))
+    using (var teal = new SolidBrush(Color.FromArgb(98, 216, 166))) using (var red = new SolidBrush(Color.FromArgb(236, 72, 80)))
+    using (var yellow = new SolidBrush(Color.FromArgb(230, 244, 118))) using (var skin = new SolidBrush(Color.FromArgb(120, 85, 70))) {
+      g.FillRectangle(teal, x, y, split - x, h); g.FillRectangle(red, split, y, end - split, h);
+      if (mine) g.FillRectangle(yellow, x, y, 40 * u, h);
+      g.FillRectangle(skin, x + 12 * u, y + 4 * u, 24 * u, h - 4 * u); g.FillRectangle(skin, end - 28 * u, y + 4 * u, 24 * u, h - 4 * u);
+      g.DrawString(killer, f, Brushes.White, x + 46 * u, y + 4 * u); g.DrawString(victim, f, Brushes.White, split + 6 * u, y + 4 * u);
     }
   }
   protected override void OnPaint(PaintEventArgs e) {
@@ -31,9 +36,9 @@ class Game : Form {
     g.FillRectangle(Brushes.Blue, Width * 2 / 3, Height / 2, Width / 3, Height / 6);
     g.FillEllipse(Brushes.Orange, (float)(s * 200 % Width), Height * .75f, 60, 60);
     if (!feed) return;
-    if (s > 14 && s < 20) Line(g, 0, "Team Mate", "Enemy Sage");
-    if (s > 16 && s < 22) Line(g, 1, "Player One", "Enemy Jett");
-    if (s > 19 && s < 25) Line(g, 2, "Player One", "Sova Main");
+    if (s > 14 && s < 20) Line(g, 0, "Team Mate", "Sage", false);
+    if (s > 16 && s < 22) Line(g, 1, "Me", "Jett", true);
+    if (s > 19 && s < 25) Line(g, 2, "Me", "Sova", true);
   }
   [STAThread] static void Main(string[] a) { Application.Run(new Game(a.Length > 0)); }
 }
@@ -46,7 +51,7 @@ Copy-Item $cs2 $val
 
 $config = "$env:APPDATA\com.v3rkku1.clips"
 New-Item -ItemType Directory -Force $config | Out-Null
-$json = @{ folder = $lib; seconds = 5; fps = 30; height = 720; before = 5; after = 3; valorantName = 'Player One'; sound = $false } | ConvertTo-Json
+$json = @{ folder = $lib; seconds = 5; fps = 30; height = 720; before = 5; after = 3; sound = $false } | ConvertTo-Json
 [IO.File]::WriteAllText("$config\config.json", $json) # Set-Content would add a BOM
 
 function Wait-File($pattern, $seconds) {

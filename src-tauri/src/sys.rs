@@ -62,38 +62,17 @@ pub fn game_name(path: &str, custom: &std::collections::BTreeMap<String, String>
     (at + 3 < parts.len() && !not_games.contains(&name.to_lowercase().as_str())).then(|| name.to_string())
 }
 
-/// A recognized word: text, left, top, height.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub type Word = (String, f32, f32, f32);
-
-/// Joins words at the same height into rows, left to right. Recognition itself splits a row
-/// wherever there is a wide gap, such as the weapon picture between two names.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn rows(mut words: Vec<Word>) -> Vec<String> {
-    let middle = |w: &Word| w.2 + w.3 / 2.0;
-    words.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
-    let mut rows: Vec<Vec<Word>> = Vec::new();
-    for w in words {
-        match rows.last_mut() {
-            Some(r) if middle(&w) - middle(&r[0]) < w.3.max(r[0].3) * 0.6 => r.push(w),
-            _ => rows.push(vec![w]),
-        }
-    }
-    rows.iter_mut().for_each(|r| r.sort_by(|a, b| a.1.total_cmp(&b.1)));
-    rows.iter().map(|r| r.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ")).collect()
-}
-
 #[cfg(windows)]
 pub use win::*;
 #[cfg(windows)]
 mod win {
-    use super::{Game, Program, game_name, rows};
+    use super::{Game, Program, game_name};
     use crate::{
         audio::{Input, Queue},
         config::Config,
         recorder::Source,
     };
-    use anyhow::{Context, Result};
+    use anyhow::Result;
     use std::{
         collections::{BTreeSet, VecDeque},
         os::windows::process::CommandExt,
@@ -106,9 +85,6 @@ mod win {
     };
     use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
     use windows::{
-        Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
-        Media::Ocr::OcrEngine,
-        Storage::Streams::DataWriter,
         Win32::{
             Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT},
             Graphics::{
@@ -173,7 +149,9 @@ mod win {
         let pid = window_pid(hwnd);
         // Splash screens and launchers are small; wait for a real game window.
         let big = client(hwnd).is_some_and(|(_, w, h)| w >= 640 && h >= 480);
-        if big && let Some(name) = exe_path(pid).and_then(|p| game_name(&p, &cfg.games)) {
+        // Anti-cheat may refuse the path. The bare file name is public.
+        let path = || exe_path(pid).or_else(|| processes().into_iter().find(|p| p.0 == pid).map(|p| p.2));
+        if big && let Some(name) = path().and_then(|p| game_name(&p, &cfg.games)) {
             return Some(Game { name, pid, hwnd: hwnd.0 as isize });
         }
         let g = current?;
@@ -314,28 +292,6 @@ mod win {
         Ok(())
     }
 
-    pub fn ocr(gray: &[u8], width: u32, height: u32) -> Result<Vec<String>> {
-        thread_local!(static ENGINE: Option<OcrEngine> = {
-            let _ = wasapi::initialize_mta();
-            OcrEngine::TryCreateFromUserProfileLanguages().ok()
-        });
-        ENGINE.with(|e| {
-            let engine = e.as_ref().context("Windows has no text recognition language installed")?;
-            let writer = DataWriter::new()?;
-            writer.WriteBytes(gray)?;
-            let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Gray8, width as i32, height as i32)?;
-            let result = engine.RecognizeAsync(&bitmap)?.join()?;
-            let mut words = Vec::new();
-            for line in result.Lines()? {
-                for word in line.Words()? {
-                    let r = word.BoundingRect()?;
-                    words.push((word.Text()?.to_string(), r.X, r.Y, r.Height));
-                }
-            }
-            Ok(rows(words))
-        })
-    }
-
     pub fn beep() {
         static WAV: &[u8] = include_bytes!("../clip.wav");
         let _ = unsafe { PlaySoundW(PCWSTR(WAV.as_ptr().cast()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
@@ -351,16 +307,6 @@ mod win {
     #[cfg(test)]
     mod tests {
         use super::*;
-
-        #[test]
-        fn reads_text_from_pixels() {
-            // Screenshot of the stand-in game in scripts/e2e.ps1, cropped the way valorant_watch does.
-            let gray = include_bytes!("../tests/feed.gray");
-            let lines = ocr(gray, 1400, 1020).unwrap();
-            println!("{lines:?}");
-            assert!(lines.contains(&"Player One Enemy Jett".to_string()), "{lines:?}");
-            assert!(lines.contains(&"Player One Sova Main".to_string()), "{lines:?}");
-        }
 
         #[test]
         fn lists_processes() {
@@ -434,9 +380,6 @@ mod stub {
         }
         Ok(())
     }
-    pub fn ocr(_: &[u8], _: u32, _: u32) -> Result<Vec<String>> {
-        Ok(vec![])
-    }
     pub fn beep() {}
     pub fn steam_dir() -> Option<PathBuf> {
         None
@@ -445,14 +388,7 @@ mod stub {
 
 #[cfg(test)]
 mod tests {
-    use super::{game_name, rows};
-
-    #[test]
-    fn rows_join_across_gaps() {
-        let w = |t: &str, x, y| (t.to_string(), x, y, 30.0);
-        let words = vec![w("Jett", 700.0, 102.0), w("Mate", 90.0, 201.0), w("One", 90.0, 98.0), w("Player", 10.0, 100.0), w("Sova", 700.0, 199.0)];
-        assert_eq!(rows(words), ["Player One Jett", "Mate Sova"]);
-    }
+    use super::game_name;
 
     #[test]
     fn names_games() {

@@ -3,6 +3,7 @@
 mod audio;
 mod autoclip;
 mod config;
+mod killfeed;
 mod library;
 mod recorder;
 mod ring;

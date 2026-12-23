@@ -39,7 +39,6 @@ pub struct Config {
     pub cs2: BTreeSet<String>,
     pub valorant_on: bool,
     pub valorant: BTreeSet<String>,
-    pub valorant_name: String,
     pub lol_on: bool,
     pub lol: BTreeSet<String>,
     pub hotkeys: Hotkeys,
@@ -93,7 +92,6 @@ impl Default for Config {
             cs2: set(&["double", "triple", "quad", "ace"]),
             valorant_on: true,
             valorant: set(&["double", "triple", "quad", "ace"]),
-            valorant_name: String::new(),
             lol_on: true,
             lol: set(&["triple", "quad", "penta"]),
             hotkeys: Hotkeys::default(),
@@ -170,7 +168,7 @@ mod tests {
     fn settings_from_the_first_release_survive() {
         let old = r#"{"seconds":30,"valorantName":"Me","hotkeys":{"clip":"F6","screenshot":"","record":"F10"}}"#;
         let c: Config = serde_json::from_str(old).unwrap();
-        assert_eq!((c.seconds, c.valorant_name.as_str(), c.hotkeys.clip.as_str()), (30, "Me", "F6"));
+        assert_eq!((c.seconds, c.hotkeys.clip.as_str()), (30, "F6"));
         assert_eq!(c.hotkeys.long, "Shift+F8");
         assert_eq!(c.buffer_seconds(), 60);
     }

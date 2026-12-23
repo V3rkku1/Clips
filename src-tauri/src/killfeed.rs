@@ -1,0 +1,168 @@
+//! Finds the player's own rows in VALORANT's kill feed by color, so no name has to be known or read:
+//! the game puts a yellow frame around your portrait, on the left when you kill, on the right when you die.
+//! The numbers were tuned on some 700 frames of real matches, scaled so that the game is 720 px high.
+
+/// Height of the part of the screen to look at, 35% of 720.
+pub const HEIGHT: usize = 252;
+const ROW: usize = 22;
+/// Gap between the feed and the edge of the screen.
+const MARGIN: usize = 11;
+const PORTRAIT: usize = 44;
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Row {
+    pub kill: bool,
+    /// Where the two team colors meet. Depends on the victim's name, so it tells rows apart.
+    pub split: usize,
+    pub top: usize,
+}
+
+/// How often a color occurs in each column of any band of lines.
+struct Counts(Vec<u16>, usize);
+
+impl Counts {
+    fn new(rgb: &[u8], w: usize, is: impl Fn(i32, i32, i32) -> bool) -> Self {
+        let mut sums = vec![0; w];
+        for (i, p) in rgb.chunks_exact(3).enumerate() {
+            sums.push(sums[i] + is(p[0] as i32, p[1] as i32, p[2] as i32) as u16);
+        }
+        Counts(sums, w)
+    }
+    fn at(&self, x: usize, from: usize, to: usize) -> u16 {
+        self.0[to * self.1 + x] - self.0[from * self.1 + x]
+    }
+}
+
+/// `rgb` is the upper right corner of the game, `w` x `HEIGHT`.
+pub fn own_rows(rgb: &[u8], w: usize) -> Vec<Row> {
+    let yellow = Counts::new(rgb, w, |r, g, b| r > 150 && g > 165 && g >= r - 8 && g - r < 75 && r.min(g) - b > 45);
+    let teal = Counts::new(rgb, w, |r, g, b| g > 110 && g - r > 45 && g - b > 8 && b - r > 10);
+    let red = Counts::new(rgb, w, |r, g, b| r > 130 && r - g > 70 && r - b > 55 && (g - b).abs() < 45);
+
+    let mut found: Vec<(u32, Row)> = (0..HEIGHT - ROW).filter_map(|top| own_row(&yellow, &teal, &red, w, top)).collect();
+    // Neighboring bands see the same row. The one with the most yellow sits right on it.
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let mut rows: Vec<Row> = Vec::new();
+    for (_, r) in found {
+        if rows.iter().all(|o| o.top.abs_diff(r.top) >= 20) {
+            rows.push(r);
+        }
+    }
+    rows.sort_by_key(|r| r.top);
+    rows
+}
+
+fn own_row(yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -> Option<(u32, Row)> {
+    let (bottom, end) = (top + ROW, w - MARGIN);
+    let filled = |c: &Counts| (0..end).map(|x| c.at(x, top, bottom) >= 11).collect::<Vec<_>>();
+    let (t, r) = (filled(teal), filled(red));
+    let count = |v: &[bool]| v.iter().filter(|b| **b).count();
+    if count(&t) < 14 || count(&r) < 14 {
+        return None;
+    }
+    // Yellow that goes on above or below is scenery.
+    let yellow_at = |x: usize| {
+        let above = yellow.at(x, top.saturating_sub(9), top.saturating_sub(3));
+        let below = yellow.at(x, (bottom + 3).min(HEIGHT), (bottom + 9).min(HEIGHT));
+        if above >= 3 || below >= 3 { 0 } else { yellow.at(x, top, bottom) }
+    };
+    // The best place to cut the band into `left` color and `right` color.
+    let cut = |left: &[bool], right: &[bool]| {
+        let (mut score, mut best) = (0i32, (0, 0));
+        for x in 0..end {
+            score += left[x] as i32 - right[x] as i32;
+            if score > best.0 {
+                best = (score, x + 1);
+            }
+        }
+        best.1
+    };
+
+    let split = cut(&t, &r);
+    if count(&t[..split]) >= 20 && count(&r[split..]) >= 14 && count(&r[end - 62..end - 38]) >= 8 {
+        let strong: Vec<usize> = (0..split.saturating_sub(30)).filter(|x| yellow_at(*x) >= 7).collect();
+        let near = |l: usize| strong.iter().filter(|x| (l..l + PORTRAIT).contains(x)).count();
+        // max_by_key keeps the last of equals; the leftmost one is wanted.
+        if let Some(&left) = strong.iter().rev().max_by_key(|l| near(**l)) {
+            let text = split.saturating_sub(left + PORTRAIT);
+            let first_teal = (left + 1..end).find(|x| teal.at(*x, top, bottom) >= 8)?;
+            // A teammate's portrait has teal behind it: yellow next to that is not a frame.
+            if near(left) >= 4 && first_teal >= left + 28 && text > 30 && count(&t[left + 30..split]) * 10 >= text * 3 {
+                let sum = (left..(left + PORTRAIT).min(w)).map(|x| yellow_at(x) as u32).sum();
+                return Some((sum, Row { kill: true, split, top }));
+            }
+        }
+    }
+    let split = cut(&r, &t);
+    let frame = end - PORTRAIT..end + 4;
+    let framed = frame.clone().filter(|x| yellow_at(*x) >= 7).count();
+    let name = split + 1..end - 36;
+    if count(&r[..split]) >= 14 && count(&t[split..]) >= 14 && framed >= 8 && !name.is_empty() && count(&t[name]) >= 12 {
+        return Some((frame.map(|x| yellow_at(x) as u32).sum(), Row { kill: false, split, top }));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: usize = 462;
+    const YELLOW: [u8; 3] = [230, 244, 118];
+    const TEAL: [u8; 3] = [98, 216, 166];
+    const RED: [u8; 3] = [236, 72, 80];
+    const SKIN: [u8; 3] = [120, 85, 70];
+
+    fn fill(img: &mut [u8], x: usize, y: usize, w: usize, h: usize, c: [u8; 3]) {
+        for row in y..y + h {
+            for col in x..x + w {
+                img[(row * W + col) * 3..][..3].copy_from_slice(&c);
+            }
+        }
+    }
+
+    /// Portrait, name and gun, name, portrait, like the game draws them.
+    fn row(img: &mut [u8], y: usize, left: usize, split: usize, colors: [[u8; 3]; 2], me: Option<bool>) {
+        let end = W - MARGIN;
+        fill(img, left, y, split - left, ROW, colors[0]);
+        fill(img, split, y, end - split, ROW, colors[1]);
+        for (x, mine) in [(left, me == Some(true)), (end - 40, me == Some(false))] {
+            if mine {
+                fill(img, x, y, 40, ROW, YELLOW);
+            }
+            fill(img, x + 12, y + 4, 24, ROW - 4, SKIN);
+        }
+        fill(img, left + 60, y + 8, 30, 8, [255; 3]);
+        fill(img, split + 10, y + 8, 30, 8, [255; 3]);
+    }
+
+    #[test]
+    fn only_own_rows_count() {
+        let mut img = [90u8, 85, 80].repeat(W * HEIGHT);
+        assert!(own_rows(&img, W).is_empty());
+        row(&mut img, 28, 150, 350, [TEAL, RED], None); // teammate kills
+        row(&mut img, 54, 170, 360, [TEAL, RED], Some(true)); // I kill
+        row(&mut img, 80, 160, 340, [RED, TEAL], None); // enemy kills a teammate
+        row(&mut img, 106, 180, 330, [RED, TEAL], Some(false)); // enemy kills me
+        let found = own_rows(&img, W);
+        assert_eq!(found.iter().map(|r| (r.kill, r.split)).collect::<Vec<_>>(), [(true, 360), (false, 330)]);
+
+        // A teammate's kill in front of a yellow wall.
+        let mut img = YELLOW.repeat(W * HEIGHT);
+        row(&mut img, 28, 150, 350, [TEAL, RED], None);
+        assert!(own_rows(&img, W).is_empty());
+    }
+
+    /// Checks every picture in a folder: CLIPS_FRAMES=<folder of raw 461x252 rgb files> cargo test real_frames -- --nocapture
+    #[test]
+    fn real_frames() {
+        let Ok(dir) = std::env::var("CLIPS_FRAMES") else { return };
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
+        files.sort();
+        for f in files {
+            for r in own_rows(&std::fs::read(&f).unwrap(), 461) {
+                println!("{} {} {} {}", f.file_stem().unwrap().display(), r.kill, r.split, r.top);
+            }
+        }
+    }
+}

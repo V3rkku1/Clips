@@ -1,6 +1,10 @@
 //! Turns game events into clips. CS2 reports them itself (Game State Integration);
 //! VALORANT has no such API, so its kill feed is read off the screen. Neither touches the game.
-use crate::{App, recorder, sys};
+use crate::{
+    App,
+    killfeed::{self, Row},
+    recorder, sys,
+};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
@@ -55,9 +59,18 @@ pub fn start(app: Arc<App>) {
     {
         let app = app.clone();
         thread::spawn(move || {
+            let mut failures = 0;
             loop {
-                if let Err(e) = valorant_watch(&app, &tx) {
-                    eprintln!("valorant: {e:#}");
+                match valorant_watch(&app, &tx) {
+                    Ok(()) => failures = 0,
+                    Err(e) => {
+                        // Alt-tabbing can end a capture. Only a lasting problem is worth a message.
+                        eprintln!("valorant: {e:#}");
+                        failures += 1;
+                        if failures == 5 {
+                            app.error("VALORANT auto clips cannot see the screen. Set VALORANT to Windowed Fullscreen and restart Clips.".into());
+                        }
+                    }
                 }
                 thread::sleep(Duration::from_secs(2));
             }
@@ -326,42 +339,39 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     let active = || {
         let cfg = app.cfg.read().unwrap();
         let playing = app.game.lock().unwrap().as_ref().is_some_and(|g| g.name == "VALORANT");
-        let name = normalize(&cfg.valorant_name);
-        (cfg.enabled && cfg.valorant_on && playing && name.chars().count() >= 3).then_some(name)
+        cfg.enabled && cfg.valorant_on && playing
     };
-    if active().is_none() {
+    if !active() {
         return Ok(());
     }
     let game = app.game.lock().unwrap().clone();
     let Some(screen) = sys::source(game.as_ref()) else { return Ok(()) };
-    // The kill feed sits in the upper right corner.
+    // The kill feed sits in the upper right corner. It scales with the height of the game.
     let mut area = screen.clone();
-    area.w = recorder::even(screen.w as f64 * 0.36);
+    area.w = recorder::even(screen.h as f64 * 0.64).min(screen.w);
     area.x += screen.w - area.w;
     area.y += screen.h / 20;
     area.h = recorder::even(screen.h as f64 * 0.35);
-    // Text recognition wants letters of roughly 30 px whatever the resolution.
-    let (w, h) = (1400, recorder::even(1400.0 * area.h as f64 / area.w as f64));
+    let h = killfeed::HEIGHT as u32;
+    let w = recorder::even(h as f64 * area.w as f64 / area.h as f64);
     let mut child = recorder::watch_area(&area, w, h)?;
     let mut out = child.stdout.take().unwrap();
-    let mut frame = vec![0; (w * h) as usize];
+    let mut frame = vec![0; (w * h * 3) as usize];
     let mut feed = Feed::default();
     let mut frames = 0u32;
     let result = loop {
         if let Err(e) = out.read_exact(&mut frame) {
             break Err(e.into());
         }
-        let Some(name) = active() else { break Ok(()) };
-        frames += 1;
-        // Moved to another monitor or changed resolution: start over with the new area.
-        if frames % 10 == 0 && sys::source(game.as_ref()).is_some_and(|s| s != screen) {
+        if !active() {
             break Ok(());
         }
-        let lines = match sys::ocr(&frame, w, h) {
-            Ok(l) => l,
-            Err(e) => break Err(e),
-        };
-        let mut events = feed.update(&lines, &name, Instant::now());
+        frames += 1;
+        // Moved to another monitor or changed resolution: start over with the new area.
+        if frames % 20 == 0 && sys::source(game.as_ref()).is_some_and(|s| s != screen) {
+            break Ok(());
+        }
+        let mut events = feed.update(&killfeed::own_rows(&frame, w as usize), Instant::now());
         events.iter().for_each(|e| app.mark(e));
         let cfg = app.cfg.read().unwrap().clone();
         events.retain(|e| cfg.valorant.contains(*e));
@@ -491,39 +501,16 @@ fn valorant_arcade(queue: &str) -> bool {
     !(["", "competitive", "unrated", "swiftplay", "newmap", "custom"].contains(&queue) || queue.starts_with("premier"))
 }
 
-/// Letters and digits only, with characters text recognition mixes up made equal.
-fn normalize(s: &str) -> String {
-    let fold = |c| match c {
-        '1' | 'i' | '|' => 'l',
-        '0' => 'o',
-        '5' => 's',
-        c => c,
-    };
-    s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '|').map(fold).collect()
-}
-
-fn similar(a: &str, b: &str) -> bool {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, y) in b.iter().enumerate() {
-            let cost = diagonal + (x != y) as usize;
-            diagonal = row[j + 1];
-            row[j + 1] = cost.min(row[j] + 1).min(diagonal + 1);
-        }
-    }
-    row[b.len()] <= (a.len().max(b.len()) / 3).max(1)
-}
+/// Buying alone takes 30 s, so kills closer together than this are from one round.
+const ROUND_GAP: Duration = Duration::from_secs(35);
 
 struct Entry {
-    other: String,
-    kill: bool,
+    row: Row,
     seen: Instant,
     times: u32,
 }
 
+/// Turns rows that stay on screen for seconds into events that happen once.
 #[derive(Default)]
 struct Feed {
     entries: Vec<Entry>,
@@ -532,39 +519,33 @@ struct Feed {
 }
 
 impl Feed {
-    /// `me` must be normalized. Feed lines read "killer weapon victim".
-    fn update(&mut self, lines: &[String], me: &str, now: Instant) -> Vec<&'static str> {
-        self.entries.retain(|e| now - e.seen < Duration::from_secs(3));
+    fn update(&mut self, rows: &[Row], now: Instant) -> Vec<&'static str> {
+        self.entries.retain(|e| now - e.seen < Duration::from_secs(2));
         let mut out = Vec::new();
-        for line in lines.iter().map(|l| normalize(l)) {
-            let Some(at) = line.find(me) else { continue };
-            let (left, right) = (&line[..at], &line[at + me.len()..]);
-            let kill = right.len() > left.len();
-            let other = if kill { right } else { left };
-            if other.chars().count() < 2 {
-                continue;
-            }
-            let entry = match self.entries.iter_mut().find(|e| e.kill == kill && similar(&e.other, other)) {
+        for row in rows {
+            // Each entry stands for one row: two victims with names of equal width are two kills.
+            // Rows only ever move up.
+            let known = |e: &&mut Entry| e.seen != now && e.row.kill == row.kill && e.row.split.abs_diff(row.split) <= 3 && row.top <= e.row.top + 4;
+            let entry = match self.entries.iter_mut().find(known) {
                 Some(e) => e,
                 None => {
-                    self.entries.push(Entry { other: other.into(), kill, seen: now, times: 0 });
+                    self.entries.push(Entry { row: *row, seen: now, times: 0 });
                     self.entries.last_mut().unwrap()
                 }
             };
+            entry.row = *row;
             entry.seen = now;
             entry.times += 1;
-            // Two sightings, because a line sliding in can be misread once.
+            // Seen twice in the same place: not a row sliding in, not scenery passing by.
             if entry.times != 2 {
                 continue;
             }
-            if !kill {
+            if !row.kill {
                 out.push("death");
                 self.streak = 0;
                 continue;
             }
-            // shortcut: rounds are not visible here, so kills under 25 s apart count as one streak;
-            // upgrade by reading the round timer.
-            if self.last_kill.is_none_or(|t| now - t > Duration::from_secs(25)) {
+            if self.last_kill.is_none_or(|t| now - t > ROUND_GAP) {
                 self.streak = 0;
             }
             self.last_kill = Some(now);
@@ -682,23 +663,27 @@ mod tests {
 
     #[test]
     fn valorant_feed() {
-        let me = normalize("Pro I0");
         let mut f = Feed::default();
         let t = Instant::now();
-        let at = |ms| t + Duration::from_millis(ms);
-        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(f.update(&lines(&["Pro lO Enemy One"]), &me, at(0)).is_empty());
-        assert_eq!(f.update(&lines(&["Pro I0 — Enemy 0ne"]), &me, at(500)), ["kill"]);
-        assert!(f.update(&lines(&["Pro I0 Enemv One", "Mate Jett"]), &me, at(1000)).is_empty());
-        let two = lines(&["Pro I0 Enemy One", "Pro I0 Sova Main"]);
-        assert!(f.update(&two, &me, at(1500)).is_empty());
-        assert_eq!(f.update(&two, &me, at(2000)), ["kill", "double"]);
-        let dead = lines(&["Sova Main Pro I0"]);
-        f.update(&dead, &me, at(2500));
-        assert_eq!(f.update(&dead, &me, at(3000)), ["death"]);
-        let late = lines(&["Pro I0 Reyna"]);
-        f.update(&late, &me, at(60_000));
-        assert_eq!(f.update(&late, &me, at(60_500)), ["kill"], "streak is over");
+        let mut look = |ms, rows: &[(bool, usize, usize)]| {
+            let rows: Vec<_> = rows.iter().map(|&(kill, split, top)| Row { kill, split, top }).collect();
+            f.update(&rows, t + Duration::from_millis(ms))
+        };
+        assert!(look(0, &[(true, 350, 28)]).is_empty(), "once is not enough");
+        assert_eq!(look(250, &[(true, 351, 28)]), ["kill"]);
+        assert!(look(500, &[(true, 350, 28)]).is_empty());
+        assert!(look(1000, &[]).is_empty(), "hidden by a flash");
+        assert!(look(1500, &[(true, 350, 28)]).is_empty());
+        // Second victim, name just as wide.
+        assert!(look(1750, &[(true, 350, 28), (true, 350, 54)]).is_empty());
+        assert_eq!(look(2000, &[(true, 350, 28), (true, 350, 54)]), ["kill", "double"]);
+        assert!(look(2250, &[(true, 350, 28)]).is_empty(), "the first row left, the second moved up");
+        look(20_000, &[(false, 300, 28)]);
+        assert_eq!(look(20_250, &[(false, 300, 28)]), ["death"]);
+        look(60_000, &[(true, 340, 28)]);
+        assert_eq!(look(60_250, &[(true, 340, 28)]), ["kill"], "next round");
+        look(85_000, &[(true, 360, 28)]);
+        assert_eq!(look(85_250, &[(true, 360, 28)]), ["kill", "double"], "slow round");
     }
 
     #[test]
