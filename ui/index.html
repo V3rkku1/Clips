@@ -76,7 +76,9 @@
 <div id="menu" popover role="menu"></div>
 
 <dialog id="viewer" aria-label="Clip">
-  <div class="v-main" id="player">
+  <div class="v-main">
+    <button id="v-close"><svg><use href="#i-back"/></svg><span></span></button>
+    <div id="player" tabindex="-1">
     <button class="step" id="v-prev" title="Newer clip (Page Up)" aria-label="Newer clip"><svg><use href="#i-back"/></svg></button>
     <button class="step" id="v-next" title="Older clip (Page Down)" aria-label="Older clip"><svg><use href="#i-next"/></svg></button>
     <div id="stage"></div>
@@ -106,33 +108,38 @@
         <button class="icon" id="v-full" title="Full screen (F)" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
       </div>
     </div>
+    </div>
+    <div class="v-title">
+      <textarea id="v-name" aria-label="Name" spellcheck="false" maxlength="90" rows="1" title="Click to rename"></textarea>
+      <div class="actions">
+        <button class="soft" id="v-fav"><svg><use href="#i-star"/></svg>Favorite</button>
+        <button class="icon video-only" id="v-frame" title="Save this frame as a screenshot" aria-label="Save this frame"><svg><use href="#i-camera"/></svg></button>
+        <button class="icon" id="v-copy" title="Copy file, ready to paste in any chat" aria-label="Copy file"><svg><use href="#i-copy"/></svg></button>
+        <button class="icon" id="v-reveal" title="Show in folder" aria-label="Show in folder"><svg><use href="#i-folder"/></svg></button>
+        <button class="icon" id="v-delete" title="Move to the Recycle Bin" aria-label="Delete"><svg><use href="#i-trash"/></svg></button>
+      </div>
+    </div>
+    <small id="v-info"></small>
+    <div class="v-cards video-only">
+      <div class="export">
+        <b>Export selection <small id="v-length"></small></b>
+        <select id="v-format" aria-label="Export format">
+          <option value="same">Original quality</option>
+          <option value="10">Under 10 MB</option>
+          <option value="50">Under 50 MB</option>
+          <option value="vertical">Vertical 9:16</option>
+          <option value="slow">Slow motion ½×</option>
+          <option value="gif">GIF, up to 20 s</option>
+        </select>
+        <label id="v-crop" hidden><input type="checkbox" class="switch" checked>Save zoomed in</label>
+        <button class="primary" id="v-export">Save copy</button>
+      </div>
+      <div id="v-tracks"></div>
+    </div>
   </div>
   <div class="v-side">
-    <div class="v-game" data-tauri-drag-region><span id="v-info"></span>
-      <button class="icon" id="v-close" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>
-    <textarea id="v-name" aria-label="Name" spellcheck="false" maxlength="90" rows="2" title="Click to rename"></textarea>
-    <small id="v-date"></small>
-    <div class="actions">
-      <button id="v-fav"><svg><use href="#i-star"/></svg><span>Favorite</span></button>
-      <button id="v-frame" class="video-only" title="Saves this moment as a screenshot"><svg><use href="#i-camera"/></svg><span>Save this frame</span></button>
-      <button id="v-copy" title="Copies the file, ready to paste in any chat"><svg><use href="#i-copy"/></svg><span>Copy file</span></button>
-      <button id="v-reveal"><svg><use href="#i-folder"/></svg><span>Show in folder</span></button>
-      <button id="v-delete" title="Moves it to the Recycle Bin"><svg><use href="#i-trash"/></svg><span>Delete</span></button>
-    </div>
-    <div id="v-tracks" class="video-only"></div>
-    <div class="export video-only">
-      <b>Export selection <small id="v-length"></small></b>
-      <select id="v-format" aria-label="Export format">
-        <option value="same">Original quality</option>
-        <option value="10">Under 10 MB</option>
-        <option value="50">Under 50 MB</option>
-        <option value="vertical">Vertical 9:16</option>
-        <option value="slow">Slow motion ½×</option>
-        <option value="gif">GIF, up to 20 s</option>
-      </select>
-      <label id="v-crop" hidden><input type="checkbox" class="switch" checked>Save zoomed in</label>
-      <button class="primary" id="v-export">Save copy</button>
-    </div>
+    <h2>More clips</h2>
+    <div id="v-more"></div>
   </div>
 </dialog>
 

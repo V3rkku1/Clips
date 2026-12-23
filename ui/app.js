@@ -95,6 +95,7 @@ function renderNav() {
 }
 
 function go(p, inGame = '') {
+  if ($('viewer').open) $('viewer').close();
   page = p;
   game = inGame;
   $('search').value = filter = '';
@@ -155,8 +156,7 @@ function preview(button, thumb, i) {
   button.addEventListener('click', stop);
 }
 
-/** Rare plays and the newest clip get four times the space. */
-function card(i, newest) {
+function card(i) {
   const t = tag(i), order = picked?.indexOf(i.path);
   const thumb = el('div', { className: 'thumb' }, picture(i), isImage(i) ? null : el('span', { className: 'long', textContent: time(i.seconds) }));
   const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey ? pick(i) : openViewer(i) }, thumb,
@@ -168,7 +168,7 @@ function card(i, newest) {
   else if (isFavorite(i)) b.append(icon('star'));
   preview(b, thumb, i);
   const more = el('button', { className: 'icon more', ariaLabel: `Actions for ${label(i)}`, onclick: e => openMenu(e, i) }, icon('more'));
-  return el('div', { className: i === newest || ['ACE', 'PENTA'].includes(t) ? 'cell big' : 'cell', oncontextmenu: e => openMenu(e, i) }, b, more);
+  return el('div', { className: 'cell', oncontextmenu: e => openMenu(e, i) }, b, more);
 }
 
 function visible() {
@@ -208,7 +208,7 @@ function renderLibrary() {
   }
   const groups = Map.groupBy(list, i => sort === 'time' ? day(i.time) : '');
   $('view').replaceChildren(bar(), ...[...groups].flatMap(([d, l]) =>
-    [...(d ? [el('h2', { className: 'day', textContent: d })] : []), el('div', { className: 'grid' }, ...l.map(i => card(i, list[0])))]));
+    [...(d ? [el('h2', { className: 'day', textContent: d })] : []), el('div', { className: 'grid' }, ...l.map(i => card(i)))]));
 }
 
 // ---------- Picking several clips ----------
@@ -244,6 +244,7 @@ $('picked-montage').onclick = async e => {
   } finally { b.textContent = 'Make montage'; renderPicked(); }
 };
 $('search').oninput = () => {
+  if ($('viewer').open) $('viewer').close();
   if (page === SETTINGS) { const text = $('search').value; go(PAGES[0]); $('search').value = text; }
   renderLibrary();
 };
@@ -291,8 +292,15 @@ function openViewer(i) {
   const isVideo = !isImage(i);
   $('viewer').classList.toggle('image', !isVideo);
   $('v-name').value = label(i);
-  $('v-date').textContent = new Date(i.time).toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' });
-  $('v-info').replaceChildren(el('b', { textContent: i.game }), el('small', { textContent: `${ago(i.time)} · ${bytes(i.size)}` }));
+  $('v-info').textContent = [i.game, new Date(i.time).toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' }), bytes(i.size)].join(' · ');
+  $('v-close').lastElementChild.textContent = game || page.name;
+  // What comes after this one, then what came before.
+  const list = visible(), at = list.findIndex(x => x.path === i.path);
+  $('v-more').replaceChildren(...[...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].slice(0, 40).map(x =>
+    el('button', { className: 'next', title: x.name, onclick: () => openViewer(x) },
+      el('span', { className: 'thumb' }, picture(x), isImage(x) ? null : el('span', { className: 'long', textContent: time(x.seconds) })),
+      el('span', {}, el('b', { textContent: label(x) }), el('small', { textContent: x.game }), el('small', { textContent: ago(x.time) })))));
+  document.querySelector('.v-side').scrollTop = 0;
   $('v-fav').classList.toggle('on', isFavorite(i));
   $('v-prev').disabled = !neighbor(-1);
   $('v-next').disabled = !neighbor(1);
@@ -323,8 +331,10 @@ function openViewer(i) {
     invoke('details', { path: i.path }).then(d => { if (current === i) { drawMoments(d.moments); drawTracks(d.tracks); } }, () => {});
     if (i.seconds < 300) invoke('filmstrip', { path: i.path }).then(p => { if (current === i) $('track').style.backgroundImage = `url("${convertFileSrc(p)}")`; }, () => {});
   }
-  if (!$('viewer').open) $('viewer').showModal();
-  $('v-close').focus();
+  // Not modal: the sidebar and the title bar stay in use.
+  if (!$('viewer').open) $('viewer').show();
+  $('player').focus();
+  document.querySelector('.v-main').scrollTop = 0;
 }
 
 // ---------- Sounds: how loud each one is, also after recording ----------
@@ -521,9 +531,9 @@ $('v-export').onclick = async () => {
   } finally { b.disabled = false; b.textContent = 'Save copy'; }
 };
 $('viewer').onclose = () => { release(); $('stage').replaceChildren(); refresh(); };
-$('viewer').onclick = e => { if (e.target === $('viewer')) $('viewer').close(); };
 document.onkeydown = e => {
-  if (!$('viewer').open || e.target.matches('#v-name, select')) return;
+  if (!$('viewer').open || e.target.matches('#v-name, #search, select')) return;
+  if (e.key === 'Escape') return document.fullscreenElement ? document.exitFullscreen() : $('viewer').close();
   const seek = { ArrowLeft: -5, ArrowRight: 5 }[e.key], frame = { ',': -1, '.': 1 }[e.key], way = { PageUp: -1, PageDown: 1 }[e.key];
   const size = { '+': 1.4, '=': 1.4, '-': 1 / 1.4, 0: 0 }[e.key];
   awake();

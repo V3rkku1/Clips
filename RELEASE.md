@@ -9,6 +9,7 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 **League of Legends auto clips:** work by themselves.
 
 **New in 0.5.1**
+- Library as an even grid of cards, and clips open next to the sidebar with more clips on the right
 - Your own sound effect for saved clips: mp3, wav and others
 - The sound can be off for auto clips only
 
