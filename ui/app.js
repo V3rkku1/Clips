@@ -609,7 +609,7 @@ async function renderTape() {
   $('fill').style.width = at(Math.min(seconds, keep));
   const every = [5, 10, 15, 30, 60, 120].find(s => keep / s <= 6) ?? 300;
   $('ticks').replaceChildren(...Array.from({ length: Math.ceil(keep / every) - 1 }, (_, n) => (n + 1) * every)
-    .filter(s => s < seconds).map(s => el('i', { style: `right:${at(s)}`, textContent: `−${time(s)}` })));
+    .filter(s => s < seconds).map(s => el('i', { style: `right:${at(s)}` })));
   $('marks').replaceChildren(...marks.filter(m => m.ago < seconds).map(m =>
     el('i', { className: m.id, style: `right:${at(m.ago)}`, textContent: ['kill', 'headshot'].includes(m.id) ? '' : EVENTS[m.id] })));
   // Drifts until the next look at the buffer. The compositor does it, not this script.

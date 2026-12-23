@@ -305,7 +305,7 @@ fn show_window(app: &AppHandle) {
             .decorations(false)
             // Hidden until `ready`: an empty web view is white.
             .visible(false)
-            .background_color(tauri::window::Color(18, 17, 20, 255))
+            .background_color(tauri::window::Color(14, 16, 22, 255))
             .center()
             .build();
         match built {

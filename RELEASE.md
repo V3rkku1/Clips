@@ -8,8 +8,12 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.3**
+- VALORANT auto clips rewritten: no name needed, your kills are found by the yellow frame in the kill feed
+- New look: sidebar, thin replay bar, titles under the clips
+
 **New in 0.2**
-- New interface with a replay tape: see your kills on it, click any point to clip from there
+- Replay bar: see your kills on it, click any point to clip from there
 - No more white flash when the window opens
 - Second clip key for longer clips, Shift+F8 for the last minute
 - League of Legends auto clips

@@ -1,9 +1,8 @@
 <!doctype html>
-<html lang="en" style="background:#121114">
+<html lang="en" style="background:#0e1016">
 <head>
 <meta charset="utf-8">
 <title>Clips</title>
-<link rel="preload" href="archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -33,11 +32,14 @@
   <symbol id="i-film" viewBox="0 0 20 20"><path d="M3 4.500h14v11H3zM7.700 4.500v11M12.300 4.500v11"/></symbol>
 </svg>
 
-<header data-tauri-drag-region>
+<aside data-tauri-drag-region>
   <div class="brand" data-tauri-drag-region>Clips</div>
   <nav id="nav" aria-label="Library"></nav>
-  <div class="gap" data-tauri-drag-region></div>
+</aside>
+
+<header data-tauri-drag-region>
   <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search" aria-label="Search clips and games"></label>
+  <div class="gap" data-tauri-drag-region></div>
   <button class="icon" id="settings" title="Settings" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
   <div class="window">
     <button data-window="minimize" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>

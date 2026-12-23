@@ -56,4 +56,4 @@ npx @tauri-apps/cli@2 dev
 
 `src-tauri/src`: `recorder` (ffmpeg, buffer to file), `ring` (replay buffer), `audio` (mixer), `autoclip` (game events), `library` (files), `sys` (all Windows calls, with stand-ins elsewhere so everything else also runs on Linux). `ui` is plain HTML, CSS and JS.
 
-The installer bundles [ffmpeg](https://ffmpeg.org) (GPL v3 build by gyan.dev) as a separate program. The interface uses the [Archivo](https://github.com/Omnibus-Type/Archivo) typeface (SIL Open Font License).
+The installer bundles [ffmpeg](https://ffmpeg.org) (GPL v3 build by gyan.dev) as a separate program.
