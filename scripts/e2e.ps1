@@ -125,5 +125,11 @@ try {
 } finally {
   $games + $app | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Kill() }
   Start-Sleep 1
+  # Pictures go into the log as base64, small enough to read back from there.
+  $ErrorActionPreference = 'Continue'
+  foreach ($p in Get-ChildItem $out -Filter *.png) {
+    & $ffmpeg -v error -y -i $p.FullName -vf 'scale=min(1024\,iw):-2' -q:v 9 "$out\p.jpg" 2>&1 | Out-Null
+    "PICTURE $($p.BaseName) " + [Convert]::ToBase64String([IO.File]::ReadAllBytes("$out\p.jpg")) | Out-Host
+  }
   Get-Content "$out\app.log" -ErrorAction SilentlyContinue | Select-Object -Last 30 | Out-Host
 }
