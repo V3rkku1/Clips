@@ -3,13 +3,15 @@
 Instant replay for Windows games. Press **F8** and the last 15 seconds are saved. Local only: no account, no cloud.
 
 - **Replay buffer**: 5 s to 10 min, 420p to 4K, 15 to 120 fps, captured and encoded on the GPU (NVENC, AMF, Quick Sync)
-- **Auto clips**: CS2 and VALORANT, you choose what triggers (2K, 3K, ace, headshot, ...) and how much is kept before and after
+- **Replay tape**: see the buffer with your kills on it, click any point to clip from there
+- **Auto clips**: CS2, VALORANT and League of Legends, you choose what triggers (2K, 3K, ace, pentakill, ...) and how much is kept before and after
 - **Sound per app**: game, Spotify, Discord, any other app, each with its own volume, plus microphone
 - **Fit to screen**: 4:3 and other custom resolutions fill 16:9 without black bars
 - **Titles that say what happened**: CS2 clips are named after the play, gun and map
-- **Your own hotkeys** for clip, screenshot and recording
+- **Your own hotkeys** for clip, long clip (Shift+F8, last minute), screenshot and recording
 - **Screenshots** (F9) and full **recordings** (F10)
-- **Library**: search, favorites, rename, trim, export under 10 MB, vertical export, copy to clipboard
+- **Library**: search, favorites, rename, copy to clipboard
+- **Editing**: trim, montage of several clips, slow motion, GIF, vertical 9:16, under 10 MB, save a frame
 
 ## Install
 
@@ -24,6 +26,7 @@ Videos/Clips/
     Clips/        Triple Kill with AK-47 on Mirage 2026-12-23 14-05-33.mp4
     Screenshots/  Screenshot on Mirage 2026-12-23 14-10-01.png
     Recordings/   Recording on Mirage 2026-12-23 15-00-00.mp4
+    GIFs/
   VALORANT/
     ...
 ```
@@ -32,6 +35,8 @@ Videos/Clips/
 
 - **CS2** reports events itself through Valve's Game State Integration. Clips writes `gamestate_integration_clips.cfg` into the CS2 `cfg` folder. Restart CS2 once after the first start.
 - **VALORANT** has no such interface. Clips reads the kill feed off the screen with Windows text recognition, so enter your in-game name in Settings. It does not touch the game process. Kills less than 25 s apart count as one streak.
+
+- **League of Legends** reports events through Riot's official Live Client Data API on your PC. Nothing to set up.
 
 - **Deathmatch, warmup and arcade modes** make no auto clips unless you turn them on in Settings. CS2 sends its mode; for VALORANT the Riot Client on your PC is asked. If it does not answer, the play is clipped.
 
@@ -51,4 +56,4 @@ npx @tauri-apps/cli@2 dev
 
 `src-tauri/src`: `recorder` (ffmpeg, buffer to file), `ring` (replay buffer), `audio` (mixer), `autoclip` (game events), `library` (files), `sys` (all Windows calls, with stand-ins elsewhere so everything else also runs on Linux). `ui` is plain HTML, CSS and JS.
 
-The installer bundles [ffmpeg](https://ffmpeg.org) (GPL v3 build by gyan.dev) as a separate program.
+The installer bundles [ffmpeg](https://ffmpeg.org) (GPL v3 build by gyan.dev) as a separate program. The interface uses the [Archivo](https://github.com/Omnibus-Type/Archivo) typeface (SIL Open Font License).

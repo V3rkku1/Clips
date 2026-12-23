@@ -17,7 +17,7 @@ use std::{
 pub const STREAK_SECONDS: u32 = 30;
 const PORT: u16 = 38476;
 /// Rarest last: the best event names the clip.
-const EVENTS: [(&str, &str); 10] = [
+const EVENTS: [(&str, &str); 11] = [
     ("death", "Death"),
     ("kill", "Kill"),
     ("headshot", "Headshot"),
@@ -28,6 +28,7 @@ const EVENTS: [(&str, &str); 10] = [
     ("triple", "Triple Kill"),
     ("quad", "Quad Kill"),
     ("ace", "Ace"),
+    ("penta", "Pentakill"),
 ];
 const MULTI: [&str; 4] = ["double", "triple", "quad", "ace"];
 
@@ -42,6 +43,7 @@ fn multi(old: u64, new: u64) -> impl Iterator<Item = &'static str> {
 
 pub fn start(app: Arc<App>) {
     let (tx, rx) = mpsc::channel();
+    let lol_tx = tx.clone();
     {
         let (app, tx) = (app.clone(), tx.clone());
         thread::spawn(move || {
@@ -58,6 +60,16 @@ pub fn start(app: Arc<App>) {
                     eprintln!("valorant: {e:#}");
                 }
                 thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
+    {
+        let app = app.clone();
+        thread::spawn(move || {
+            loop {
+                // Fails until the match has loaded, which is normal.
+                let _ = lol_watch(&app, &lol_tx);
+                thread::sleep(Duration::from_secs(3));
             }
         });
     }
@@ -147,6 +159,7 @@ fn cs2_listen(app: &App, tx: mpsc::Sender<Event>) -> Result<()> {
         let Ok(state) = read_post(stream) else { continue };
         let events = cs2_events(&mut last, &state);
         *app.map.lock().unwrap() = state["map"]["name"].as_str().map(map_name);
+        events.iter().for_each(|e| app.mark(e));
         let weapon = last.as_ref().and_then(|s| s.weapon.clone());
         let cfg = app.cfg.read().unwrap();
         if cfg.enabled && cfg.cs2_on && (cfg.arcade || !cs2_arcade(&state["map"])) {
@@ -349,6 +362,7 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
             Err(e) => break Err(e),
         };
         let mut events = feed.update(&lines, &name, Instant::now());
+        events.iter().for_each(|e| app.mark(e));
         let cfg = app.cfg.read().unwrap().clone();
         events.retain(|e| cfg.valorant.contains(*e));
         // Asked only when there is something to clip. No answer means clip: better one too many.
@@ -362,22 +376,85 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     result
 }
 
+/// Asks a Riot program on this PC.
+fn riot_get(port: u16, path: &str, password: Option<&str>) -> Result<Value> {
+    // Windows ships curl. The password goes through stdin, where other programs cannot see it.
+    // The certificate is self-signed, which is fine for an address that never leaves the PC.
+    let mut c = Command::new("curl");
+    c.args(["-sfk", "--noproxy", "*", "-m", "2", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    sys::low_priority(&mut c);
+    let mut child = c.spawn()?;
+    let user = password.map_or(String::new(), |p| format!("user = \"riot:{p}\"\n"));
+    write!(child.stdin.take().unwrap(), "{user}url = \"https://127.0.0.1:{port}{path}\"\n")?;
+    Ok(serde_json::from_slice(&child.wait_with_output()?.stdout)?)
+}
+
+// ---------- League of Legends ----------
+
+/// Follows a match through Riot's official Live Client Data API.
+fn lol_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
+    let active = || {
+        let cfg = app.cfg.read().unwrap();
+        cfg.enabled && cfg.lol_on && app.game.lock().unwrap().as_ref().is_some_and(|g| g.name == "League of Legends")
+    };
+    if !active() {
+        return Ok(());
+    }
+    let get = |path: &str| riot_get(2999, &format!("/liveclientdata/{path}"), None);
+    let me = get("activeplayername")?.as_str().context("spectating")?.to_string();
+    let arcade = lol_arcade(get("gamestats")?["gameMode"].as_str().unwrap_or(""));
+    let mut last = None;
+    while active() {
+        let events = lol_events(&mut last, &me, &get("eventdata")?);
+        events.iter().for_each(|e| app.mark(e));
+        let cfg = app.cfg.read().unwrap().clone();
+        let wanted = events.into_iter().filter(|e| cfg.lol.contains(*e) && (cfg.arcade || !arcade));
+        wanted.into_iter().try_for_each(|id| tx.send(Event { id, weapon: None }))?;
+        thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
+
+fn lol_arcade(mode: &str) -> bool {
+    !["", "CLASSIC", "ARAM", "SWIFTPLAY"].contains(&mode)
+}
+
+/// `last` is the newest event already handled; None makes everything so far old news.
+fn lol_events(last: &mut Option<u64>, me: &str, v: &Value) -> Vec<&'static str> {
+    // "Name#TAG" in one place, "Name" in another
+    let short = |s: &str| s.split('#').next().unwrap_or("").to_lowercase();
+    let is_me = |v: &Value| v.as_str().is_some_and(|s| short(s) == short(me));
+    let empty = vec![];
+    let all = v["Events"].as_array().unwrap_or(&empty);
+    let newest = all.iter().filter_map(|e| e["EventID"].as_u64()).max();
+    let mut out = Vec::new();
+    if let Some(seen) = *last {
+        for e in all.iter().filter(|e| e["EventID"].as_u64().is_some_and(|id| id > seen)) {
+            match e["EventName"].as_str() {
+                Some("ChampionKill") if is_me(&e["KillerName"]) => out.push("kill"),
+                Some("ChampionKill") if is_me(&e["VictimName"]) => out.push("death"),
+                Some("Multikill") if is_me(&e["KillerName"]) => {
+                    let n = e["KillStreak"].as_u64().unwrap_or(0) as usize;
+                    out.extend(["double", "triple", "quad", "penta"].get(n.wrapping_sub(2)));
+                }
+                Some("GameEnd") if e["Result"] == "Win" => out.push("win"),
+                _ => {}
+            }
+        }
+    }
+    *last = newest.or(*last).or(Some(0));
+    out
+}
+
+// ---------- VALORANT modes ----------
+
 /// The queue being played, from the Riot Client's local interface (on this PC, read only).
 fn valorant_queue() -> Result<String> {
     let lock = std::env::var("LOCALAPPDATA")? + r"\Riot Games\Riot Client\Config\lockfile";
     let lock = std::fs::read_to_string(lock)?;
     let [_, _, port, password, ..] = lock.trim().split(':').collect::<Vec<_>>()[..] else { bail!("unknown lockfile") };
     let port: u16 = port.parse()?;
-    let get = |path: &str| -> Result<Value> {
-        // Windows ships curl. The password goes through stdin, where other programs cannot see it.
-        // The certificate is self-signed, which is fine for an address that never leaves the PC.
-        let mut c = Command::new("curl");
-        c.args(["-sfk", "--noproxy", "*", "-m", "2", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        sys::hide_console(&mut c);
-        let mut child = c.spawn()?;
-        write!(child.stdin.take().unwrap(), "user = \"riot:{password}\"\nurl = \"https://127.0.0.1:{port}{path}\"\n")?;
-        Ok(serde_json::from_slice(&child.wait_with_output()?.stdout)?)
-    };
+    let get = |path: &str| riot_get(port, path, Some(password));
     let me = get("/chat/v1/session")?["puuid"].as_str().context("not signed in")?.to_string();
     queue_of(&get("/chat/v4/presences")?, &me).context("no queue in presence")
 }
@@ -552,6 +629,22 @@ mod tests {
         assert_eq!(title(&e, Some(&map_name("de_dust2"))), "Kill with AWP on Dust 2");
         assert_eq!(title(&Event { id: "win", ..e }, Some(&map_name("workshop/123/de_ancient_night"))), "Match Win on Ancient Night");
         assert_eq!(title(&Event { id: "ace", weapon: None }, None), "Ace");
+    }
+
+    #[test]
+    fn lol_match() {
+        let kill = |id, killer: &str, victim: &str| json!({"EventID": id, "EventName": "ChampionKill", "KillerName": killer, "VictimName": victim});
+        let multi = |id, n| json!({"EventID": id, "EventName": "Multikill", "KillerName": "Me", "KillStreak": n});
+        let mut last = None;
+        let mut all = vec![json!({"EventID": 0, "EventName": "GameStart"}), kill(1, "Me", "Ahri")];
+        let mut poll = |all: &Vec<Value>| lol_events(&mut last, "me#EUW", &json!({"Events": all}));
+        assert!(poll(&all).is_empty(), "joined late");
+        all.extend([kill(2, "Me", "Jinx"), multi(3, 2), kill(4, "Jinx", "Ahri")]);
+        assert_eq!(poll(&all), ["kill", "double"]);
+        assert!(poll(&all).is_empty());
+        all.extend([multi(5, 5), kill(6, "Ahri", "Me"), json!({"EventID": 7, "EventName": "GameEnd", "Result": "Win"})]);
+        assert_eq!(poll(&all), ["penta", "death", "win"]);
+        assert!(lol_arcade("URF") && !lol_arcade("CLASSIC"));
     }
 
     #[test]

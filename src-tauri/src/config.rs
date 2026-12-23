@@ -13,6 +13,8 @@ pub struct Config {
     /// Keep buffering the primary monitor when no game is open.
     pub desktop: bool,
     pub seconds: u32,
+    /// Length of the second, longer clip key.
+    pub long_seconds: u32,
     pub fps: u32,
     pub height: u32,
     /// Bits per pixel multiplier: 0 low, 1 standard, 2 high.
@@ -38,6 +40,8 @@ pub struct Config {
     pub valorant_on: bool,
     pub valorant: BTreeSet<String>,
     pub valorant_name: String,
+    pub lol_on: bool,
+    pub lol: BTreeSet<String>,
     pub hotkeys: Hotkeys,
     /// User-added games: lowercase exe name to display name.
     pub games: BTreeMap<String, String>,
@@ -47,10 +51,18 @@ pub struct Config {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)] // a key added in an update must not make an older file unreadable
 pub struct Hotkeys {
     pub clip: String,
+    pub long: String,
     pub screenshot: String,
     pub record: String,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Hotkeys { clip: "F8".into(), long: "Shift+F8".into(), screenshot: "F9".into(), record: "F10".into() }
+    }
 }
 
 impl Default for Config {
@@ -61,6 +73,7 @@ impl Default for Config {
             enabled: true,
             desktop: false,
             seconds: 15,
+            long_seconds: 60,
             fps: 60,
             height: 1080,
             quality: 1,
@@ -81,11 +94,9 @@ impl Default for Config {
             valorant_on: true,
             valorant: set(&["double", "triple", "quad", "ace"]),
             valorant_name: String::new(),
-            hotkeys: Hotkeys {
-                clip: "F8".into(),
-                screenshot: "F9".into(),
-                record: "F10".into(),
-            },
+            lol_on: true,
+            lol: set(&["triple", "quad", "penta"]),
+            hotkeys: Hotkeys::default(),
             games: BTreeMap::new(),
             sound: true,
             autostart: false,
@@ -98,6 +109,7 @@ impl Config {
     /// The UI is trusted to be ours, not to be right: bad numbers would reach ffmpeg.
     pub fn clamp(mut self) -> Self {
         self.seconds = self.seconds.clamp(5, 600);
+        self.long_seconds = self.long_seconds.clamp(5, 600);
         self.before = self.before.clamp(3, 120);
         self.after = self.after.clamp(0, 30);
         self.fps = self.fps.clamp(15, 120);
@@ -109,7 +121,8 @@ impl Config {
     /// Longest clip anything can ask for, including a multi-kill still in progress.
     pub fn buffer_seconds(&self) -> u32 {
         let auto = self.before + self.after + crate::autoclip::STREAK_SECONDS;
-        self.seconds.max(if self.cs2_on || self.valorant_on { auto } else { 0 })
+        let long = if self.hotkeys.long.is_empty() { 0 } else { self.long_seconds };
+        self.seconds.max(long).max(if self.cs2_on || self.valorant_on || self.lol_on { auto } else { 0 })
     }
 
     pub fn bitrate(&self) -> u64 {
@@ -147,4 +160,18 @@ pub fn save(app: &AppHandle, cfg: &Config) -> anyhow::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(cfg)?)?;
     Ok(std::fs::rename(tmp, path)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_the_first_release_survive() {
+        let old = r#"{"seconds":30,"valorantName":"Me","hotkeys":{"clip":"F6","screenshot":"","record":"F10"}}"#;
+        let c: Config = serde_json::from_str(old).unwrap();
+        assert_eq!((c.seconds, c.valorant_name.as_str(), c.hotkeys.clip.as_str()), (30, "Me", "F6"));
+        assert_eq!(c.hotkeys.long, "Shift+F8");
+        assert_eq!(c.buffer_seconds(), 60);
+    }
 }

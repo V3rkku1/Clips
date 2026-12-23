@@ -1,8 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" style="background:#121114">
 <head>
 <meta charset="utf-8">
 <title>Clips</title>
+<link rel="preload" href="archivo.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -26,34 +27,46 @@
   <symbol id="i-next" viewBox="0 0 20 20"><path d="m8 4.500 5.500 5.500L8 15.500"/></symbol>
   <symbol id="i-more" viewBox="0 0 20 20"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" stroke-width="2.600"/></symbol>
   <symbol id="i-x" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></symbol>
+  <symbol id="i-check" viewBox="0 0 20 20"><path d="m4.500 10.500 3.500 3.500 7.500-8"/></symbol>
+  <symbol id="i-prev-frame" viewBox="0 0 20 20"><path d="M5 5v10M14.500 5v10L8 10z"/></symbol>
+  <symbol id="i-next-frame" viewBox="0 0 20 20"><path d="M15 5v10M5.500 5v10L12 10z"/></symbol>
+  <symbol id="i-film" viewBox="0 0 20 20"><path d="M3 4.500h14v11H3zM7.700 4.500v11M12.300 4.500v11"/></symbol>
 </svg>
 
-<aside>
-  <div class="brand" data-tauri-drag-region><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.500 4v12M8 4.500v11l9-5.500z"/></svg>Clips</div>
+<header data-tauri-drag-region>
+  <div class="brand" data-tauri-drag-region>Clips</div>
   <nav id="nav" aria-label="Library"></nav>
-  <nav id="nav-end" aria-label="App"></nav>
-</aside>
+  <div class="gap" data-tauri-drag-region></div>
+  <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search" aria-label="Search clips and games"></label>
+  <button class="icon" id="settings" title="Settings" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
+  <div class="window">
+    <button data-window="minimize" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+    <button data-window="toggleMaximize" aria-label="Maximize"><svg viewBox="0 0 12 12"><rect x="2.500" y="2.500" width="7" height="7"/></svg></button>
+    <button data-window="close" class="close" aria-label="Close to tray"><svg viewBox="0 0 12 12"><path d="m2.500 2.500 7 7M9.500 2.500l-7 7"/></svg></button>
+  </div>
+</header>
 
-<main>
-  <header data-tauri-drag-region>
-    <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search clips and games" aria-label="Search clips and games"></label>
-    <div class="gap" data-tauri-drag-region></div>
-    <section id="live" aria-label="Recorder">
-      <i id="dot"></i>
-      <div role="status"><b id="live-title"></b><small id="live-text"></small></div>
-      <button class="icon" data-capture="screenshot" title="Screenshot" aria-label="Screenshot"><svg><use href="#i-camera"/></svg></button>
-      <button class="icon" id="rec" data-capture="record" title="Record" aria-label="Start or stop recording"><svg><use href="#i-record"/></svg></button>
-      <button class="primary" data-capture="clip">Clip it</button>
-      <button id="live-key" title="Change the clip key"></button>
-    </section>
-    <div class="window">
-      <button data-window="minimize" aria-label="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
-      <button data-window="toggleMaximize" aria-label="Maximize"><svg viewBox="0 0 12 12"><rect x="2.500" y="2.500" width="7" height="7" rx="1"/></svg></button>
-      <button data-window="close" class="close" aria-label="Close to tray"><svg viewBox="0 0 12 12"><path d="m2.500 2.500 7 7M9.500 2.500l-7 7"/></svg></button>
-    </div>
-  </header>
-  <div id="view" tabindex="-1"></div>
-</main>
+<section id="deck" aria-label="Recorder">
+  <div id="live" role="status"><b id="live-title"></b><small id="live-text"></small></div>
+  <button id="tape">
+    <span id="fill"></span><span id="ticks"></span><span id="marks"></span>
+    <span id="aim"><b id="aim-text"></b></span>
+  </button>
+  <div id="deck-buttons">
+    <button class="icon" data-capture="screenshot" title="Screenshot" aria-label="Screenshot"><svg><use href="#i-camera"/></svg></button>
+    <button class="icon" id="rec" data-capture="record" title="Record" aria-label="Start or stop recording"><svg><use href="#i-record"/></svg></button>
+    <button id="live-key" title="Change the clip key"></button>
+  </div>
+</section>
+
+<main id="view" tabindex="-1"></main>
+
+<div id="picked" hidden>
+  <b id="picked-count" role="status"></b>
+  <button class="primary" id="picked-montage">Make montage</button>
+  <button class="soft" id="picked-delete">Delete</button>
+  <button class="soft" id="picked-cancel">Cancel</button>
+</div>
 
 <div id="menu" popover role="menu"></div>
 
@@ -64,6 +77,8 @@
     <div id="stage"></div>
     <div id="trim">
       <button class="icon" id="v-play" aria-label="Play or pause"><svg><use href="#i-play"/></svg></button>
+      <button class="icon" id="v-back" title="Previous frame (,)" aria-label="Previous frame"><svg><use href="#i-prev-frame"/></svg></button>
+      <button class="icon" id="v-forward" title="Next frame (.)" aria-label="Next frame"><svg><use href="#i-next-frame"/></svg></button>
       <div id="track">
         <div id="range"></div><div id="head"></div>
         <input type="range" id="t-seek" min="0" step="0.01" aria-label="Position">
@@ -71,29 +86,33 @@
         <input type="range" id="t-end" min="0" step="0.05" aria-label="Trim end">
       </div>
       <span id="v-time"></span>
+      <select id="v-speed" aria-label="Playback speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
       <button class="icon" id="v-mute" title="Mute" aria-label="Mute"><svg><use href="#i-sound"/></svg></button>
       <button class="icon" id="v-fit" title="Fill the screen" aria-label="Fill the screen"><svg><use href="#i-fit"/></svg></button>
       <button class="icon" id="v-full" title="Full screen" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
     </div>
   </div>
   <div class="v-side">
-    <div class="v-game"><div id="v-tile"></div><span id="v-info"></span>
+    <div class="v-game" data-tauri-drag-region><span id="v-info"></span>
       <button class="icon" id="v-close" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>
     <textarea id="v-name" aria-label="Name" spellcheck="false" maxlength="90" rows="2" title="Click to rename"></textarea>
     <small id="v-date"></small>
     <div class="actions">
       <button id="v-fav"><svg><use href="#i-star"/></svg><span>Favorite</span></button>
+      <button id="v-frame" class="video-only" title="Saves this moment as a screenshot"><svg><use href="#i-camera"/></svg><span>Save this frame</span></button>
       <button id="v-copy" title="Copies the file, ready to paste in any chat"><svg><use href="#i-copy"/></svg><span>Copy file</span></button>
       <button id="v-reveal"><svg><use href="#i-folder"/></svg><span>Show in folder</span></button>
       <button id="v-delete" title="Moves it to the Recycle Bin"><svg><use href="#i-trash"/></svg><span>Delete</span></button>
     </div>
     <div class="export video-only">
-      <b>Export selection</b>
+      <b>Export selection <small id="v-length"></small></b>
       <select id="v-format" aria-label="Export format">
         <option value="same">Original quality</option>
         <option value="10">Under 10 MB</option>
         <option value="50">Under 50 MB</option>
         <option value="vertical">Vertical 9:16</option>
+        <option value="slow">Slow motion ½×</option>
+        <option value="gif">GIF, up to 20 s</option>
       </select>
       <button class="primary" id="v-export">Save copy</button>
     </div>

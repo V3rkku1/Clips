@@ -131,6 +131,12 @@ impl Ring {
         self.tables.clear();
     }
 
+    /// How far back a clip can reach right now.
+    pub fn seconds(&self) -> f32 {
+        let cur = self.cur_start.map_or(Duration::ZERO, |s| s.elapsed());
+        (self.chunks.iter().map(|c| c.0).sum::<Duration>() + cur).min(self.keep).as_secs_f32()
+    }
+
     /// The newest chunks covering `want`, oldest first, starting on a keyframe.
     pub fn last(&self, want: Duration, now: Instant) -> Vec<Arc<Chunk>> {
         let mut out = Vec::new();

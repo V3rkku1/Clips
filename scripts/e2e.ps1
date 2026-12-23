@@ -106,8 +106,21 @@ try {
   $g.Kill()
 
   "--- Window"
+  (New-Object -ComObject Shell.Application).MinimizeAll() # the build server's console is in front
+  Start-Sleep 1
   Start-Process $Exe # second start only opens the window
-  Start-Sleep 8
+  $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object Drawing.Bitmap $screen.Width, $screen.Height
+  $gfx = [Drawing.Graphics]::FromImage($bmp)
+  $white = 0; $dark = 0; $looks = 0; $watch = [Diagnostics.Stopwatch]::StartNew()
+  while ($watch.Elapsed.TotalSeconds -lt 8) {
+    $gfx.CopyFromScreen(0, 0, 0, 0, $bmp.Size); $looks++
+    $points = foreach ($x in .3, .5, .7) { foreach ($y in .4, .6) { $bmp.GetPixel([int]($screen.Width * $x), [int]($screen.Height * $y)) } }
+    if (-not ($points | Where-Object { $_.R -lt 240 -or $_.G -lt 240 -or $_.B -lt 240 })) { $white++ }
+    if (-not ($points | Where-Object { $_.R -gt 60 -or $_.G -gt 60 -or $_.B -gt 60 })) { $dark++ }
+  }
+  "Opening the window: $looks looks, $white white, $dark dark" | Out-Host
+  if ($white) { throw 'The window flashed white' }
   Save-Screen window
   if ($app.HasExited) { throw 'The app closed' }
 

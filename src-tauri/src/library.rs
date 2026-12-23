@@ -8,6 +8,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
     path::{Path, PathBuf},
+    process::Command,
     time::UNIX_EPOCH,
 };
 
@@ -36,7 +37,12 @@ fn unused(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 }
 
 pub fn new_file(app: &App, kind: &str, label: &str, ext: &str) -> Result<PathBuf> {
-    let game = app.game.lock().unwrap().as_ref().map_or("Desktop".into(), |g| clean(&g.name));
+    let game = app.game.lock().unwrap().as_ref().map_or("Desktop".into(), |g| g.name.clone());
+    file_for(app, &game, kind, label, ext)
+}
+
+fn file_for(app: &App, game: &str, kind: &str, label: &str, ext: &str) -> Result<PathBuf> {
+    let game = clean(game);
     let dir = app.cfg.read().unwrap().folder.join(game).join(kind);
     fs::create_dir_all(&dir).with_context(|| format!("Cannot write to {}", dir.display()))?;
     Ok(unused(&dir, &format!("{} {}", clean(label), chrono::Local::now().format("%Y-%m-%d %H-%M-%S")), ext))
@@ -50,7 +56,7 @@ pub fn list(root: &Path) -> Vec<Item> {
             for f in fs::read_dir(kind.path()).into_iter().flatten().flatten() {
                 let path = f.path();
                 let video = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
-                let image = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+                let image = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("gif"));
                 let Ok(meta) = f.metadata() else { continue };
                 if !(video || image) || meta.len() == 0 {
                     continue;
@@ -151,6 +157,11 @@ pub struct Export {
     end: f64,
     vertical: bool,
     mute: bool,
+    /// Half speed.
+    #[serde(default)]
+    slow: bool,
+    #[serde(default)]
+    gif: bool,
     /// Target size, for chat apps with an upload limit.
     max_mb: Option<f64>,
 }
@@ -160,15 +171,36 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
     if !(e.start >= 0.0 && length >= 0.1) {
         bail!("The selection is too short");
     }
+    if e.gif && length > 20.0 {
+        bail!("GIFs can be 20 seconds at most. Shorten the selection.");
+    }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let what = if e.vertical { "vertical" } else if e.max_mb.is_some() { "small" } else { "edit" };
-    let out = unused(path.parent().context("no folder")?, &format!("{stem} {what}"), "mp4");
+    let what = if e.gif { "gif" } else if e.slow { "slow" } else if e.vertical { "vertical" } else if e.max_mb.is_some() { "small" } else { "edit" };
+    let folder = path.parent().context("no folder")?;
+    let out = if e.gif {
+        let gifs = folder.with_file_name("GIFs");
+        fs::create_dir_all(&gifs)?;
+        unused(&gifs, &stem, "gif")
+    } else {
+        unused(folder, &format!("{stem} {what}"), "mp4")
+    };
     let mut c = recorder::ffmpeg();
     c.args(["-ss", &format!("{:.3}", e.start), "-to", &format!("{:.3}", e.end), "-i"]).arg(path);
-    if e.vertical || e.max_mb.is_some() {
+    if e.gif {
+        // Its own color table is what keeps a GIF from looking like one.
+        let speed = if e.slow { "setpts=2*PTS," } else { "" };
+        c.args(["-vf", &format!("{speed}fps=15,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3")]);
+    } else if e.vertical || e.slow || e.max_mb.is_some() {
         // Edits happen after the game, so quality per megabyte beats GPU speed here.
         c.args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k"]);
         let mut filters = Vec::new();
+        let length = if e.slow { length * 2.0 } else { length };
+        if e.slow {
+            filters.push("setpts=2*PTS".to_string());
+            if !e.mute && has_sound(path) {
+                c.args(["-af", "atempo=0.5"]);
+            }
+        }
         if e.vertical {
             filters.push("crop=trunc(ih*9/32)*2:ih".to_string());
         }
@@ -185,16 +217,73 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         // Copying keeps quality and takes no time; the mp4 edit list hides frames before the cut.
         c.args(["-c", "copy"]);
     }
-    if e.mute {
+    if e.mute || e.gif {
         c.arg("-an");
     }
-    c.args(["-movflags", "+faststart"]).arg(&out);
+    if !e.gif {
+        c.args(["-movflags", "+faststart"]);
+    }
+    render(c, out)
+}
+
+/// Runs an edit out of the game's way and leaves nothing half-written behind.
+fn render(mut c: Command, out: PathBuf) -> Result<PathBuf> {
+    c.arg(&out);
     sys::low_priority(&mut c);
     if let Err(e) = recorder::run(c) {
         let _ = fs::remove_file(&out);
         return Err(e);
     }
     Ok(out)
+}
+
+fn has_sound(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = fs::File::open(path).and_then(|f| f.take(1 << 20).read_to_end(&mut head));
+    read.is_ok() && head.windows(4).any(|w| w == b"soun")
+}
+
+/// One frame of a clip as a screenshot of the same game.
+pub fn frame(path: &Path, at: f64) -> Result<PathBuf> {
+    let shots = path.parent().context("no folder")?.with_file_name("Screenshots");
+    fs::create_dir_all(&shots)?;
+    let out = unused(&shots, &path.file_stem().unwrap_or_default().to_string_lossy(), "png");
+    let mut c = recorder::ffmpeg();
+    c.args(["-ss", &format!("{:.3}", at.max(0.0)), "-i"]).arg(path).args(["-frames:v", "1"]);
+    render(c, out)
+}
+
+/// Several clips, one after the other, as one 1080p video.
+pub fn montage(app: &App, paths: &[PathBuf]) -> Result<PathBuf> {
+    if !(2..=30).contains(&paths.len()) {
+        bail!("Choose 2 to 30 clips");
+    }
+    let game_of = |p: &PathBuf| p.ancestors().nth(2).and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+    let game = game_of(&paths[0]).filter(|g| paths.iter().all(|p| game_of(p).as_ref() == Some(g)));
+    let out = file_for(app, game.as_deref().unwrap_or("Mixed"), "Clips", "Montage", "mp4")?;
+    render(montage_command(paths)?, out)
+}
+
+fn montage_command(paths: &[PathBuf]) -> Result<Command> {
+    let mut c = recorder::ffmpeg();
+    let (mut graph, mut pads) = (String::new(), String::new());
+    for (i, p) in paths.iter().enumerate() {
+        let length = duration(p).context("Only videos can go into a montage")?;
+        c.arg("-i").arg(p);
+        graph += &format!(
+            "[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:-1:-1,setsar=1,fps=60,format=yuv420p[v{i}];"
+        );
+        // Muted copies have no sound track, and joining needs one from every clip.
+        graph += &if has_sound(p) {
+            format!("[{i}:a]aresample=48000,aformat=channel_layouts=stereo[a{i}];")
+        } else {
+            format!("anullsrc=r=48000:cl=stereo:d={length:.3}[a{i}];")
+        };
+        pads += &format!("[v{i}][a{i}]");
+    }
+    c.args(["-filter_complex", &format!("{graph}{pads}concat=n={}:v=1:a=1[v][a]", paths.len()), "-map", "[v]", "-map", "[a]"]);
+    c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]);
+    Ok(c)
 }
 
 #[cfg(test)]
@@ -222,11 +311,27 @@ mod tests {
         recorder::remux(|w| std::io::copy(&mut fs::File::open(&ts)?, w).map(drop), &clip).unwrap();
         assert!((duration(&clip).unwrap() - 6.0).abs() < 0.2);
 
-        let cut = Export { start: 1.5, end: 3.5, vertical: false, mute: false, max_mb: None };
+        let cut = Export { start: 1.5, end: 3.5, vertical: false, mute: false, slow: false, gif: false, max_mb: None };
         let a = export(&clip, &cut).unwrap();
         assert!((duration(&a).unwrap() - 2.0).abs() < 0.15, "{:?}", duration(&a));
         let small = export(&clip, &Export { vertical: true, mute: true, max_mb: Some(0.2), ..cut }).unwrap();
         assert!(small.metadata().unwrap().len() < 200_000);
+
+        assert!(has_sound(&clip) && !has_sound(&small));
+        for path in [&clip, &small] {
+            let slow = export(path, &Export { slow: true, vertical: false, mute: false, max_mb: None, start: 0.0, end: 1.5, gif: false }).unwrap();
+            assert!((duration(&slow).unwrap() - 3.0).abs() < 0.2, "{:?}", duration(&slow));
+            fs::remove_file(slow).unwrap();
+        }
+        let gif = export(&clip, &Export { gif: true, vertical: false, mute: false, slow: false, max_mb: None, start: 0.0, end: 1.0 }).unwrap();
+        assert!(gif.ends_with("Game/GIFs/Clip.gif") && gif.metadata().unwrap().len() > 1000);
+        let shot = frame(&clip, 5.95).unwrap();
+        assert!(shot.ends_with("Game/Screenshots/Clip.png"));
+        // One clip with sound, one without, different shapes.
+        let joined = render(montage_command(&[clip.clone(), small.clone()]).unwrap(), dir.join("joined.mp4")).unwrap();
+        assert!((duration(&joined).unwrap() - 8.0).abs() < 0.3, "{:?}", duration(&joined));
+        fs::remove_dir_all(dir.join("Game/GIFs")).unwrap();
+        fs::remove_dir_all(dir.join("Game/Screenshots")).unwrap();
 
         let names: Vec<_> = list(&dir).into_iter().map(|i| (i.game, i.kind)).collect();
         assert_eq!(names, vec![("Game".to_string(), "Clips".to_string()); 3]);

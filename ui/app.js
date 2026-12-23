@@ -19,7 +19,7 @@ const icon = name => {
 };
 const setIcon = (button, name) => button.querySelector('use').setAttribute('href', '#i-' + name);
 
-let config, status, items = [], shown = '', page = { id: 'all' }, current = null, filter = '', sort = 'time';
+let config, status, items = [], shown = '', page, game = '', current = null, filter = '', sort = 'time', picked = null;
 
 let toastTimer;
 function toast(text) {
@@ -40,30 +40,27 @@ const bytes = n => n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n 
 /** "Triple Kill 2026-12-23 14-05-33" is shown as "Triple Kill"; the date has its own place. */
 const DATE = / \d{4}-\d\d-\d\d \d\d-\d\d-\d\d/;
 const label = i => i.name.replace(DATE, '');
-const TAGS = { 'Double Kill': '2K', 'Triple Kill': '3K', 'Quad Kill': '4K', Ace: 'ACE', 'Knife Kill': 'KNIFE', Headshot: 'HS', MVP: 'MVP', 'Match Win': 'WIN' };
+const TAGS = { 'Double Kill': '2K', 'Triple Kill': '3K', 'Quad Kill': '4K', Pentakill: 'PENTA', Ace: 'ACE', 'Knife Kill': 'KNIFE', Headshot: 'HS', MVP: 'MVP', 'Match Win': 'WIN' };
 const tag = i => TAGS[Object.keys(TAGS).find(t => i.name.startsWith(t))];
 /** Rarest play highest. */
-const score = i => ['HS', 'MVP', 'WIN', '2K', 'KNIFE', '3K', '4K', 'ACE'].indexOf(tag(i));
+const RANK = ['PENTA', 'ACE', '4K', '3K', 'KNIFE', '2K', 'WIN', 'MVP', 'HS'];
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 function ago(ms) {
   const m = (ms - Date.now()) / 6e4;
   return m > -60 ? relative.format(Math.round(m), 'minute') : m > -1440 ? relative.format(Math.round(m / 60), 'hour') : relative.format(Math.round(m / 1440), 'day');
 }
-/** Colored initials stand in for game artwork, which would need a server. */
-function tile(game) {
-  const hue = [...game].reduce((h, c) => (h * 31 + c.charCodeAt()) % 360, 7);
-  const text = game.split(/[\s-]+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
-  return el('i', { className: 'tile', style: `--hue:${hue}`, textContent: text, ariaHidden: 'true' });
-}
-
 // ---------- Library ----------
 
+const isImage = i => i.seconds == null;
 const PAGES = [
-  { id: 'all', name: 'All Clips', icon: 'library', test: i => i.kind !== 'Screenshots' },
-  { id: 'fav', name: 'Favorites', icon: 'star', test: i => config.favorites.includes(i.path) },
-  { id: 'shots', name: 'Screenshots', icon: 'camera', test: i => i.kind === 'Screenshots' },
-  { id: 'rec', name: 'Recordings', icon: 'record', test: i => i.kind === 'Recordings' },
+  { id: 'all', name: 'Clips', test: i => !isImage(i) },
+  { id: 'fav', name: 'Favorites', test: i => isFavorite(i) },
+  { id: 'shots', name: 'Screenshots', test: i => i.kind === 'Screenshots' },
+  { id: 'gif', name: 'GIFs', test: i => i.kind === 'GIFs' },
+  { id: 'rec', name: 'Recordings', test: i => i.kind === 'Recordings' },
 ];
+const SETTINGS = { id: 'settings' };
+page = PAGES[0];
 
 async function refresh() {
   const list = await call('list_items');
@@ -72,38 +69,33 @@ async function refresh() {
   if (same === shown) return;
   shown = same;
   items = list;
+  if (picked) picked = picked.filter(p => items.some(i => i.path === p));
   renderNav();
-  if (page.id !== 'settings') renderLibrary();
+  if (page !== SETTINGS) renderLibrary();
 }
 
 function renderNav() {
-  const games = [...new Set(items.map(i => i.game))].sort()
-    .map(g => ({ id: 'game:' + g, name: g, icon: 'game', test: i => i.game === g }));
-  const button = p => {
-    const b = el('button', { onclick: () => go(p) }, p.icon === 'game' ? tile(p.name) : icon(p.icon), el('span', { textContent: p.name }),
-      p.test && el('small', { textContent: items.filter(p.test).length }));
-    if (p.id === page.id) b.setAttribute('aria-current', 'page');
+  $('nav').replaceChildren(...PAGES.filter(p => p.id === 'all' || p === page || items.some(p.test)).map(p => {
+    const b = el('button', { onclick: () => go(p), textContent: p.name });
+    if (p === page) b.setAttribute('aria-current', 'page');
     return b;
-  };
-  $('nav').replaceChildren(...PAGES.map(button),
-    ...(games.length ? [el('h2', { textContent: 'Games' }), ...games.map(button)] : []));
-  $('nav-end').replaceChildren(
-    el('button', { onclick: () => call('reveal', { path: null }), title: 'Open the clips folder' }, icon('folder'),
-      el('span', { textContent: 'Open folder' }), el('small', { textContent: bytes(items.reduce((a, i) => a + i.size, 0)) })),
-    button({ id: 'settings', name: 'Settings', icon: 'gear' }));
+  }));
+  $('settings').classList.toggle('on', page === SETTINGS);
 }
 
 function go(p) {
   page = p;
-  $('search').value = '';
-  filter = '';
+  $('search').value = game = filter = '';
+  picked = null;
   $('view').scrollTop = 0;
   renderNav();
-  p.id === 'settings' ? renderSettings() : renderLibrary();
+  p === SETTINGS ? renderSettings() : renderLibrary();
+  renderPicked();
 }
+$('settings').onclick = () => go(page === SETTINGS ? PAGES[0] : SETTINGS);
 
 // Thumbnails are made by ffmpeg on first sight, two at a time so scrolling never floods the CPU.
-const queue = [];
+const queue = [], thumbs = new Map();
 let busy = 0;
 function pump() {
   while (busy < 2 && queue.length) {
@@ -111,7 +103,7 @@ function pump() {
     if (!img.isConnected) continue;
     busy++;
     invoke('thumbnail', { path: img.dataset.path })
-      .then(p => { img.onload = () => img.classList.add('ready'); img.src = convertFileSrc(p); }, () => {})
+      .then(p => { img.onload = () => img.classList.add('ready'); img.src = convertFileSrc(p); thumbs.set(img.dataset.path, img.src); }, () => {})
       .finally(() => { busy--; pump(); });
   }
 }
@@ -128,7 +120,8 @@ function day(ms) {
 }
 
 function picture(i) {
-  const img = el('img', { alt: '' });
+  const img = el('img', { alt: '' }), known = thumbs.get(i.path);
+  if (known) { img.src = known; img.className = 'ready'; return img; }
   img.dataset.path = i.path;
   seen.observe(img);
   return img;
@@ -136,7 +129,7 @@ function picture(i) {
 
 /** Plays a muted preview while the pointer rests on a card. */
 function preview(button, thumb, i) {
-  if (!i.seconds) return;
+  if (isImage(i)) return;
   let wait;
   const stop = () => {
     clearTimeout(wait);
@@ -150,54 +143,44 @@ function preview(button, thumb, i) {
   button.addEventListener('click', stop);
 }
 
-/** The newest clip, large, above the grid. */
-function hero(i) {
+/** Rare plays and the newest clip get four times the space. */
+function card(i, newest) {
+  const t = tag(i), order = picked?.indexOf(i.path);
   const thumb = el('div', { className: 'thumb' }, picture(i));
-  const b = el('button', { className: 'hero', onclick: () => openViewer(i) }, thumb,
-    el('div', { className: 'hero-text' },
-      el('small', { textContent: 'Latest clip' }),
-      el('b', { textContent: label(i) }),
-      el('div', { className: 'meta' }, tile(i.game), `${i.game} · ${ago(i.time)} · ${time(i.seconds)}`),
-      el('span', { className: 'primary' }, icon('play'), 'Watch')));
-  preview(b, thumb, i);
-  b.oncontextmenu = e => openMenu(e, i);
-  return b;
-}
-
-function card(i) {
-  const t = tag(i);
-  const thumb = el('div', { className: 'thumb' }, picture(i), t && el('span', { className: 'tag', textContent: t }), i.seconds && el('span', { className: 'badge', textContent: time(i.seconds) }));
-  if (isFavorite(i)) {
-    const s = icon('star');
-    s.classList.add('fav');
-    thumb.append(s);
-  }
-  const b = el('button', { className: 'clip', title: i.name, onclick: () => openViewer(i) }, thumb,
-    el('div', { className: 'about' }, tile(i.game), el('div', {},
-      el('b', { textContent: label(i) }), el('small', { textContent: `${i.game} · ${ago(i.time)}` }))));
+  const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey ? pick(i) : openViewer(i) }, thumb,
+    t && el('span', { className: 'tag', textContent: t }),
+    el('span', { className: 'about' }, el('b', { textContent: label(i) }),
+      el('small', { textContent: [game ? '' : i.game, ago(i.time), isImage(i) ? '' : time(i.seconds)].filter(Boolean).join(' · ') })));
+  if (picked) b.setAttribute('aria-pressed', String(order >= 0));
+  if (order >= 0) b.append(el('span', { className: 'order', textContent: order + 1 }));
+  else if (isFavorite(i)) b.append(icon('star'));
   preview(b, thumb, i);
   const more = el('button', { className: 'icon more', ariaLabel: `Actions for ${label(i)}`, onclick: e => openMenu(e, i) }, icon('more'));
-  return el('div', { className: 'cell', oncontextmenu: e => openMenu(e, i) }, b, more);
+  return el('div', { className: i === newest || ['ACE', 'PENTA'].includes(t) ? 'cell big' : 'cell', oncontextmenu: e => openMenu(e, i) }, b, more);
 }
 
 function visible() {
   const words = $('search').value.toLowerCase().split(/\s+/);
-  const test = page.test ?? (() => true);
-  const list = items.filter(i => test(i) && (!filter || tag(i) === filter) && words.every(w => `${i.name} ${i.game}`.toLowerCase().includes(w)));
+  const list = items.filter(i => page.test(i) && (!game || i.game === game) && (!filter || tag(i) === filter) && words.every(w => `${i.name} ${i.game}`.toLowerCase().includes(w)));
   return sort === 'time' ? list : list.sort((a, b) => (b[sort] ?? 0) - (a[sort] ?? 0));
 }
 
-/** Title, one chip per kind of play on this page, and the sort order. */
+/** Games as the headline, then one chip per kind of play, the sort order and picking. */
 function bar() {
   const here = items.filter(page.test);
-  const tags = Object.values(TAGS).filter(t => here.some(i => tag(i) === t)).reverse();
+  const tags = RANK.filter(t => here.some(i => tag(i) === t && (!game || i.game === game)));
+  const name = (value, text) => el('button', { ariaPressed: String(game === value), onclick: () => { game = value; filter = ''; renderLibrary(); } },
+    text, el('sup', { textContent: here.filter(i => !value || i.game === value).length }));
   const chip = (value, text) => el('button', { className: 'chip', textContent: text, ariaPressed: String(filter === value), onclick: () => { filter = value; renderLibrary(); } });
   return el('div', { className: 'bar' },
-    page.id.startsWith('game:') ? tile(page.name) : '',
-    el('h1', { textContent: page.name }),
-    tags.length ? el('div', { className: 'filters' }, chip('', 'All'), ...tags.map(t => chip(t, t))) : '',
-    el('select', { ariaLabel: 'Sort by', onchange: e => { sort = e.target.value; renderLibrary(); } },
-      ...[['time', 'Newest'], ['seconds', 'Longest'], ['size', 'Largest']].map(([value, text]) => el('option', { value, textContent: text, selected: sort === value }))));
+    el('div', { className: 'games', role: 'group', ariaLabel: 'Games' }, name('', 'All games'), ...[...new Set(here.map(i => i.game))].sort().map(g => name(g, g))),
+    el('div', { className: 'tools' },
+      ...(tags.length ? [chip('', 'All plays'), ...tags.map(t => chip(t, t))] : []),
+      el('span', { className: 'gap' }),
+      page.id === 'all' || page.id === 'fav' ? el('button', { className: 'soft', textContent: 'Select', ariaPressed: String(!!picked), onclick: () => { picked = picked ? null : []; renderLibrary(); renderPicked(); } }) : '',
+      el('button', { className: 'soft', textContent: 'Open folder', title: bytes(items.reduce((a, i) => a + i.size, 0)), onclick: () => call('reveal', { path: null }) }),
+      el('select', { ariaLabel: 'Sort by', onchange: e => { sort = e.target.value; renderLibrary(); } },
+        ...[['time', 'Newest'], ['seconds', 'Longest'], ['size', 'Largest']].map(([value, text]) => el('option', { value, textContent: text, selected: sort === value })))));
 }
 
 function renderLibrary() {
@@ -205,25 +188,50 @@ function renderLibrary() {
   const list = visible();
   if (!list.length) {
     const searching = $('search').value;
-    const box = el('div', { className: 'empty' }, el('b', { textContent: searching ? 'No results' : 'Nothing here yet' }));
+    const box = el('div', { className: 'empty' }, el('b', { textContent: searching ? 'No results' : 'Nothing on tape yet' }));
     if (searching) box.append(el('p', { textContent: `Nothing matches “${searching}”.` }));
     else box.append(el('p', {}, 'Play a game and press ', el('kbd', { textContent: config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Clip' }), ` to keep the last ${span(config.seconds)}.`));
-    return $('view').replaceChildren(bar(), box);
+    return $('view').replaceChildren(...(items.length ? [bar()] : []), box);
   }
-  const top = page.id === 'all' && !$('search').value && !filter && sort === 'time' && list.find(i => i.seconds);
-  // The rarest plays, best first, next to the newest clip.
-  const best = !top ? [] : list.filter(i => i !== top && tag(i) && i.seconds)
-    .sort((a, b) => score(b) - score(a) || b.time - a.time).slice(0, 4);
-  const lead = top && el('div', { className: 'lead' }, hero(top), best.length ? el('section', { className: 'best' },
-    el('h2', { textContent: 'Best plays' }), ...best.map(i => el('button', { onclick: () => openViewer(i), oncontextmenu: e => openMenu(e, i) },
-      el('div', { className: 'thumb' }, picture(i), el('span', { className: 'badge', textContent: time(i.seconds) })),
-      el('div', {}, el('b', { textContent: label(i) }), el('small', { textContent: `${i.game} · ${ago(i.time)}` }))))) : '');
-  const groups = Map.groupBy(list.filter(i => i !== top), i => sort === 'time' ? day(i.time) : '');
-  $('view').replaceChildren(bar(), ...(lead ? [lead] : []), ...[...groups].flatMap(([d, l]) =>
-    [d && el('h2', { className: 'day', textContent: d }), el('div', { className: 'grid' }, ...l.map(card))]));
+  const groups = Map.groupBy(list, i => sort === 'time' ? day(i.time) : '');
+  $('view').replaceChildren(bar(), ...[...groups].flatMap(([d, l]) =>
+    [...(d ? [el('h2', { className: 'day', textContent: d })] : []), el('div', { className: 'grid' }, ...l.map(i => card(i, list[0])))]));
 }
+
+// ---------- Picking several clips ----------
+
+function pick(i) {
+  if (isImage(i)) return;
+  picked ??= [];
+  picked = picked.includes(i.path) ? picked.filter(p => p !== i.path) : [...picked, i.path];
+  renderLibrary();
+  renderPicked();
+}
+function renderPicked() {
+  $('picked').hidden = !picked;
+  $('picked-count').textContent = picked?.length ? `${picked.length} selected` : 'Click clips in the order you want them';
+  $('picked-montage').disabled = !(picked?.length > 1);
+  $('picked-delete').disabled = !picked?.length;
+}
+const unpick = () => { picked = null; renderLibrary(); renderPicked(); };
+$('picked-cancel').onclick = unpick;
+$('picked-delete').onclick = async () => {
+  const paths = picked;
+  try { for (const path of paths) await call('delete_item', { path }); toast(`${paths.length} moved to Recycle Bin`); } finally { unpick(); refresh(); }
+};
+$('picked-montage').onclick = async e => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  b.textContent = 'Joining…';
+  try {
+    await call('montage', { paths: picked });
+    unpick();
+    await refresh();
+    toast('Montage saved to your library');
+  } finally { b.textContent = 'Make montage'; renderPicked(); }
+};
 $('search').oninput = () => {
-  if (page.id === 'settings') { const text = $('search').value; go(PAGES[0]); $('search').value = text; }
+  if (page === SETTINGS) { const text = $('search').value; go(PAGES[0]); $('search').value = text; }
   renderLibrary();
 };
 
@@ -243,6 +251,7 @@ function openMenu(e, i) {
   e.stopPropagation();
   const entry = (name, text, run) => el('button', { role: 'menuitem', onclick: () => { $('menu').hidePopover(); run(i); } }, icon(name), text);
   $('menu').replaceChildren(
+    ...(isImage(i) ? [] : [entry('check', picked?.includes(i.path) ? 'Unselect' : 'Select', pick)]),
     entry('star', isFavorite(i) ? 'Remove favorite' : 'Favorite', favorite),
     entry('copy', 'Copy file', copy),
     entry('folder', 'Show in folder', reveal),
@@ -266,11 +275,10 @@ const range = { start: 0, end: 0 };
 
 function openViewer(i) {
   current = i;
-  const isVideo = i.kind !== 'Screenshots';
+  const isVideo = !isImage(i);
   $('viewer').classList.toggle('image', !isVideo);
   $('v-name').value = label(i);
   $('v-date').textContent = new Date(i.time).toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' });
-  $('v-tile').replaceChildren(tile(i.game));
   $('v-info').replaceChildren(el('b', { textContent: i.game }), el('small', { textContent: `${ago(i.time)} · ${bytes(i.size)}` }));
   $('v-fav').classList.toggle('on', isFavorite(i));
   $('v-prev').disabled = !neighbor(-1);
@@ -282,6 +290,7 @@ function openViewer(i) {
   $('stage').replaceChildren(video ?? el('img', { src, alt: i.name }));
   if (video) {
     $('v-mute').classList.remove('on');
+    $('v-speed').value = 1;
     range.start = 0;
     range.end = i.seconds;
     for (const id of ['t-seek', 't-start', 't-end']) $(id).max = i.seconds;
@@ -314,6 +323,7 @@ function drawHead() {
 function drawTrim() {
   $('t-start').value = range.start;
   $('t-end').value = range.end;
+  $('v-length').textContent = `${(range.end - range.start).toFixed(1)} s`;
   const pc = t => `calc(${t / current.seconds} * (100% - 12px))`;
   $('range').style.left = pc(range.start);
   $('range').style.right = pc(current.seconds - range.end);
@@ -324,6 +334,11 @@ function playPause() {
   if (video.currentTime < range.start || video.currentTime >= range.end - .05) video.currentTime = range.start;
   video.play();
 }
+const step = frames => { video.pause(); video.currentTime = Math.min(Math.max(video.currentTime + frames / config.fps, 0), current.seconds); video.onseeked = drawHead; };
+$('v-back').onclick = () => step(-1);
+$('v-forward').onclick = () => step(1);
+$('v-speed').onchange = e => { video.playbackRate = +e.target.value; };
+$('v-frame').onclick = async () => { await call('save_frame', { path: current.path, at: video.currentTime }); toast('Frame saved to Screenshots'); };
 $('v-play').onclick = playPause;
 $('t-seek').oninput = e => { video.currentTime = +e.target.value; drawHead(); };
 $('t-start').oninput = e => { video.pause(); range.start = Math.min(+e.target.value, range.end - .5); video.currentTime = range.start; drawTrim(); };
@@ -362,7 +377,7 @@ $('v-export').onclick = async () => {
   b.disabled = true;
   b.textContent = 'Saving…';
   try {
-    await call('export_item', { path: current.path, options: { ...range, mute: video.muted, vertical: f === 'vertical', maxMb: +f || null } });
+    await call('export_item', { path: current.path, options: { ...range, mute: video.muted, vertical: f === 'vertical', slow: f === 'slow', gif: f === 'gif', maxMb: +f || null } });
     await refresh();
     toast('Copy saved to your library');
   } finally { b.disabled = false; b.textContent = 'Save copy'; }
@@ -371,9 +386,10 @@ $('viewer').onclose = () => { release(); $('stage').replaceChildren(); refresh()
 $('viewer').onclick = e => { if (e.target === $('viewer')) $('viewer').close(); };
 document.onkeydown = e => {
   if (!$('viewer').open || e.target.matches('#v-name, select')) return;
-  const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key], frame = { ',': -1, '.': 1 }[e.key];
   if (e.key === ' ' && video && !e.target.matches('button')) { e.preventDefault(); playPause(); }
-  else if (step && !e.target.matches('input')) move(step);
+  else if (way && !e.target.matches('input')) move(way);
+  else if (frame && video) step(frame);
   else if (e.key === 'Delete') $('v-delete').click();
 };
 
@@ -386,7 +402,7 @@ function save(change) {
   config = { ...config, ...change };
   const next = config;
   saving = saving.catch(() => {}).then(() => call('set_config', { config: next }))
-    .catch(e => { config = { ...config, ...Object.fromEntries(Object.keys(change).map(k => [k, before[k]])) }; if (page.id === 'settings') renderSettings(); throw e; });
+    .catch(e => { config = { ...config, ...Object.fromEntries(Object.keys(change).map(k => [k, before[k]])) }; if (page === SETTINGS) renderSettings(); throw e; });
   return saving;
 }
 const set = change => { save(change).catch(() => {}); };
@@ -408,14 +424,14 @@ const percent = v => `${Math.round(v * 100)}%`;
 const volume = (label, v, change) => slider(label, v, [.05, 2, .05], percent, change);
 
 const LENGTHS = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600];
-const EVENTS = { kill: 'Every kill', headshot: 'Headshot', knife: 'Knife kill', double: '2K', triple: '3K', quad: '4K', ace: 'Ace', mvp: 'MVP', win: 'Match win', death: 'Death' };
+const EVENTS = { kill: 'Every kill', headshot: 'Headshot', knife: 'Knife kill', double: '2K', triple: '3K', quad: '4K', ace: 'Ace', penta: 'Pentakill', mvp: 'MVP', win: 'Match win', death: 'Death' };
 
 function estimate() {
   const out = $('estimate');
   if (!out) return;
   // Same formula as Config::bitrate.
   const rate = config.height ** 2 * 16 / 9 * 60 * (config.fps / 60) ** .7 * [.06, .12, .2][config.quality];
-  const seconds = Math.max(config.seconds, config.cs2On || config.valorantOn ? config.before + config.after + 30 : 0);
+  const seconds = Math.max(config.seconds, config.hotkeys.long ? config.longSeconds : 0, config.cs2On || config.valorantOn || config.lolOn ? config.before + config.after + 30 : 0);
   const size = rate / 8 * seconds;
   out.textContent = `A ${span(config.seconds)} clip is about ${bytes(rate / 8 * config.seconds)}. The buffer uses about ${bytes(size)} of ${size > 2 ** 30 ? 'disk space' : 'memory'}.`;
 }
@@ -452,16 +468,15 @@ let tab = 'Capture';
 async function renderSettings() {
   const v = $('view'), group = (...rows) => el('div', { className: 'group' }, ...rows), title = t => el('h2', { textContent: t });
   const top = v.scrollTop;
-  const lengthIndex = LENGTHS.findLastIndex(s => s <= config.seconds);
+  const length = (label, key) => slider(label, Math.max(0, LENGTHS.findLastIndex(s => s <= config[key])), [0, LENGTHS.length - 1, 1], i => span(LENGTHS[i]), i => { set({ [key]: LENGTHS[i] }); estimate(); });
   const audio = el('div', { className: 'group' }), games = el('div', { className: 'group' });
 
   const page = el('div', { className: 'settings' },
-    el('h1', { textContent: 'Settings' }),
-    el('div', { className: 'tabs', role: 'tablist' }, ...Object.keys(TABS).map(t => el('button', { role: 'tab', textContent: t, ariaSelected: String(t === tab), onclick: () => { tab = t; v.scrollTop = 0; renderSettings(); } }))),
     title('Clips'),
     group(
       switchRow('Instant replay', 'enabled', 'Keeps the last moments ready to save'),
-      row('Clip length', slider('Clip length', Math.max(0, lengthIndex), [0, LENGTHS.length - 1, 1], i => span(LENGTHS[i]), i => { set({ seconds: LENGTHS[i] }); estimate(); }), 'How far back the hotkey reaches'),
+      row('Clip length', length('Clip length', 'seconds'), 'How far back the clip key reaches'),
+      row('Long clip length', length('Long clip length', 'longSeconds'), 'For the second key, when the whole round was good'),
       row('Resolution', segment('Resolution', 'height', [[420, '420p'], [720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']])),
       row('Frame rate', segment('Frame rate', 'fps', [[15, '15'], [30, '30'], [60, '60'], [90, '90'], [120, '120']])),
       row('Quality', segment('Quality', 'quality', [[0, 'Smaller'], [1, 'Standard'], [2, 'Best']])),
@@ -484,21 +499,24 @@ async function renderSettings() {
     group(
       row('Before the play', slider('Seconds before', config.before, [3, 60, 1], span, x => { set({ before: x }); estimate(); })),
       row('After the play', slider('Seconds after', config.after, [0, 20, 1], span, x => { set({ after: x }); estimate(); }), 'A second kill in this time joins the same clip'),
-      switchRow('Deathmatch and arcade modes', 'arcade', 'Also warmup, Arms Race, Team Deathmatch, Spike Rush. Your clip key always works.'),
+      switchRow('Deathmatch and arcade modes', 'arcade', 'Also warmup, Arms Race, Team Deathmatch, Spike Rush, URF. Your clip key always works.'),
     ),
-    el('div', { className: 'group', style: 'margin-top:12px' },
+    el('div', { className: 'group' },
       row('Counter-Strike 2', toggle('Counter-Strike 2', config.cs2On, async on => {
         set({ cs2On: on });
         if (on && await call('setup_cs2').catch(() => false)) toast('Restart CS2 once to finish setup');
       }), 'Uses the official Game State Integration'),
-      chips('cs2', Object.keys(EVENTS))),
-    el('div', { className: 'group', style: 'margin-top:12px' },
+      chips('cs2', Object.keys(EVENTS).filter(e => e !== 'penta'))),
+    el('div', { className: 'group' },
       row('VALORANT', toggle('VALORANT', config.valorantOn, x => set({ valorantOn: x })), 'Reads the kill feed on your screen'),
       row('Your in-game name', el('input', { type: 'text', value: config.valorantName, placeholder: 'Without #tag', spellcheck: false, onchange: e => set({ valorantName: e.target.value.split('#')[0].trim() }) }), 'Needed to tell your kills from others, 3 letters or more'),
       chips('valorant', ['kill', 'double', 'triple', 'quad', 'ace', 'death'])),
+    el('div', { className: 'group' },
+      row('League of Legends', toggle('League of Legends', config.lolOn, x => set({ lolOn: x })), 'Uses the official Live Client Data API'),
+      chips('lol', ['kill', 'double', 'triple', 'quad', 'penta', 'win', 'death'])),
 
     title('Hotkeys'),
-    group(hotkey('clip', 'Save clip'), hotkey('screenshot', 'Screenshot'), hotkey('record', 'Start or stop recording')),
+    group(hotkey('clip', 'Save clip'), hotkey('long', 'Save long clip'), hotkey('screenshot', 'Screenshot'), hotkey('record', 'Start or stop recording')),
     el('p', { className: 'note', textContent: 'Click a key, then press the new one, alone or with Ctrl, Alt or Shift. Backspace removes it, Esc cancels.' }),
 
     title('Games'), games,
@@ -519,7 +537,7 @@ async function renderSettings() {
     if (e.matches('h2')) section = e.textContent;
     if (section) e.hidden = !TABS[tab].includes(section);
   }
-  v.replaceChildren(page);
+  v.replaceChildren(el('div', { className: 'settings-page' }, el('div', { className: 'tabs', role: 'tablist' }, ...Object.keys(TABS).map(t => el('button', { role: 'tab', textContent: t, ariaSelected: String(t === tab), onclick: () => { tab = t; v.scrollTop = 0; renderSettings(); } }))), page));
   v.scrollTop = top;
   estimate();
 
@@ -571,18 +589,50 @@ const ENCODERS = { h264_nvenc: 'NVIDIA GPU', h264_amf: 'AMD GPU', h264_qsv: 'Int
 function renderStatus() {
   const s = status;
   $('live').title = s.error ?? '';
-  $('dot').className = s.recording ? 'rec' : s.error ? 'bad' : s.buffering ? 'on' : '';
+  $('deck').className = [s.buffering && 'on', s.recording && 'rec', s.error && 'bad'].filter(Boolean).join(' ');
   $('live-title').textContent = s.recording ? 'Recording' : s.game ?? (s.buffering ? 'Desktop' : config.enabled ? 'Waiting for a game' : 'Replay is off');
-  $('live-text').textContent = s.error ?? (s.buffering ? `Ready · ${ENCODERS[s.encoder] ?? s.encoder}` : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
+  $('live-text').textContent = s.error ?? (s.buffering ? ENCODERS[s.encoder] ?? s.encoder : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
   $('live-key').textContent = config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Set key';
-  document.querySelector('[data-capture=clip]').disabled = !s.buffering;
+  $('tape').disabled = !s.buffering;
+  $('tape').ariaLabel = `Clip the last ${span(config.seconds)}`;
+  document.querySelector('[data-capture=screenshot]').disabled = !s.buffering;
   $('rec').disabled = !s.buffering && !s.recording;
-  $('rec').classList.toggle('on', s.recording);
+  renderTape();
 }
+
+// ---------- Replay tape: the buffer, oldest on the left, now on the right ----------
+
+let tape = { seconds: 0, keep: 60 };
+async function renderTape() {
+  if (!status.buffering || document.hidden) return;
+  tape = await invoke('buffer');
+  const { seconds, keep, marks } = tape, at = s => `${s / keep * 100}%`;
+  $('fill').style.width = at(Math.min(seconds, keep));
+  const every = [5, 10, 15, 30, 60, 120].find(s => keep / s <= 6) ?? 300;
+  $('ticks').replaceChildren(...Array.from({ length: Math.ceil(keep / every) - 1 }, (_, n) => (n + 1) * every)
+    .filter(s => s < seconds).map(s => el('i', { style: `right:${at(s)}`, textContent: `−${time(s)}` })));
+  $('marks').replaceChildren(...marks.filter(m => m.ago < seconds).map(m =>
+    el('i', { className: m.id, style: `right:${at(m.ago)}`, textContent: ['kill', 'headshot'].includes(m.id) ? '' : EVENTS[m.id] })));
+  // Drifts until the next look at the buffer. The compositor does it, not this script.
+  $('marks').animate([{ translate: '0' }, { translate: `-${at(1)}` }], { duration: 1000, fill: 'forwards' });
+}
+setInterval(() => { if (status) renderTape(); }, 1000);
+/** Seconds back under the pointer. */
+const aimed = e => {
+  const r = $('tape').getBoundingClientRect();
+  return Math.min(Math.max((r.right - e.clientX) / r.width * tape.keep, 1), Math.max(tape.seconds, 1));
+};
+$('tape').onpointermove = e => {
+  const s = aimed(e);
+  $('aim').style.width = `${s / tape.keep * 100}%`;
+  $('aim-text').textContent = `Clip last ${span(Math.round(s))}`;
+};
+// A keyboard click has no position: it does what the clip key does.
+$('tape').onclick = e => e.detail ? call('clip_last', { seconds: aimed(e) }) : call('capture', { action: 'clip' });
 
 for (const b of document.querySelectorAll('[data-capture]')) b.onclick = () => call('capture', { action: b.dataset.capture });
 for (const b of document.querySelectorAll('[data-window]')) b.onclick = () => tauriWindow.getCurrentWindow()[b.dataset.window]();
-$('live-key').onclick = () => { tab = 'Hotkeys'; go({ id: 'settings', name: 'Settings', icon: 'gear' }); };
+$('live-key').onclick = () => { tab = 'Hotkeys'; go(SETTINGS); };
 document.oncontextmenu = e => { if (!e.target.matches('input')) e.preventDefault(); };
 
 listen('status', e => { status = e.payload; renderStatus(); });
@@ -598,5 +648,7 @@ addEventListener('focus', () => { if (config && !$('viewer').open) refresh(); })
   ({ config, status } = await call('state'));
   renderStatus();
   go(PAGES[0]);
+  // The window stays hidden until now. Nothing is on screen yet, so no animation frame would come.
+  invoke('ready');
   await refresh();
 })();

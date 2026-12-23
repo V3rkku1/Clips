@@ -14,11 +14,12 @@ use library::{Export, Item};
 use recorder::Status;
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     process::Command,
     sync::{Arc, Mutex, RwLock},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tauri::{
     AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder,
@@ -39,6 +40,8 @@ pub struct App {
     pub recording: Mutex<Option<PathBuf>>,
     /// Map being played, when the game tells.
     pub map: Mutex<Option<String>>,
+    /// Kills and other events the games reported lately, shown on the replay strip.
+    pub marks: Mutex<VecDeque<(Instant, String)>>,
 }
 
 impl App {
@@ -63,6 +66,14 @@ impl App {
         match self.current_map() {
             Some(map) => format!("{what} on {map}"),
             None => format!("{game} {what}"),
+        }
+    }
+
+    pub fn mark(&self, event: &str) {
+        let mut m = self.marks.lock().unwrap();
+        m.push_back((Instant::now(), event.into()));
+        if m.len() > 100 {
+            m.pop_front();
         }
     }
 
@@ -92,12 +103,14 @@ fn text(e: impl Into<anyhow::Error>) -> String {
     format!("{:#}", e.into())
 }
 
+fn clip(app: &App, seconds: f32) {
+    app.emit_saved(&recorder::save_clip(app, seconds, &app.title("Clip")));
+}
+
 fn act(app: &App, action: &str) {
     match action {
-        "clip" => {
-            let seconds = app.cfg.read().unwrap().seconds as f32;
-            app.emit_saved(&recorder::save_clip(app, seconds, &app.title("Clip")));
-        }
+        "clip" => clip(app, app.cfg.read().unwrap().seconds as f32),
+        "long" => clip(app, app.cfg.read().unwrap().long_seconds as f32),
         "screenshot" => app.emit_saved(&recorder::screenshot(app)),
         "record" => match recorder::toggle_recording(app) {
             Ok(None) if app.cfg.read().unwrap().sound => sys::beep(),
@@ -111,6 +124,27 @@ fn act(app: &App, action: &str) {
 #[tauri::command(async)]
 fn capture(app: Shared, action: String) {
     act(&app, &action);
+}
+
+/// Clip from any point on the replay strip until now.
+#[tauri::command(async)]
+fn clip_last(app: Shared, seconds: f32) {
+    clip(&app, seconds.clamp(1.0, 600.0));
+}
+
+/// What the replay strip shows.
+#[tauri::command(async)]
+fn buffer(app: Shared) -> Value {
+    let marks: Vec<_> = app.marks.lock().unwrap().iter().map(|(t, id)| json!({ "ago": t.elapsed().as_secs_f32(), "id": id })).collect();
+    let ring = app.ring.lock().unwrap();
+    json!({ "seconds": ring.seconds(), "keep": ring.keep.as_secs(), "marks": marks })
+}
+
+/// The page has painted its first frame.
+#[tauri::command(async)]
+fn ready(window: tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 #[tauri::command(async)]
@@ -154,7 +188,7 @@ fn allow_folder(app: &App, cfg: &Config) {
 fn bind_hotkeys(app: &Arc<App>, cfg: &Config) -> Reply<()> {
     let keys = app.handle.global_shortcut();
     keys.unregister_all().map_err(text)?;
-    for (key, action) in [(&cfg.hotkeys.clip, "clip"), (&cfg.hotkeys.screenshot, "screenshot"), (&cfg.hotkeys.record, "record")] {
+    for (key, action) in [(&cfg.hotkeys.clip, "clip"), (&cfg.hotkeys.long, "long"), (&cfg.hotkeys.screenshot, "screenshot"), (&cfg.hotkeys.record, "record")] {
         if key.is_empty() {
             continue;
         }
@@ -209,6 +243,17 @@ fn export_item(app: Shared, path: PathBuf, options: Export) -> Reply<PathBuf> {
     library::owned(&app, &path).and_then(|p| library::export(&p, &options)).map_err(text)
 }
 
+#[tauri::command(async)]
+fn save_frame(app: Shared, path: PathBuf, at: f64) -> Reply<PathBuf> {
+    library::owned(&app, &path).and_then(|p| library::frame(&p, at)).map_err(text)
+}
+
+#[tauri::command(async)]
+fn montage(app: Shared, paths: Vec<PathBuf>) -> Reply<PathBuf> {
+    let paths: Result<Vec<_>> = paths.iter().map(|p| library::owned(&app, p)).collect();
+    paths.and_then(|p| library::montage(&app, &p)).map_err(text)
+}
+
 /// Puts the file itself on the clipboard, ready to paste into a chat.
 #[tauri::command(async)]
 fn copy_item(app: Shared, path: PathBuf) -> Reply<()> {
@@ -247,6 +292,7 @@ fn show_window(app: &AppHandle) {
     // Building a window inside an event handler deadlocks on Windows.
     thread::spawn(move || {
         if let Some(w) = app.get_webview_window("main") {
+            let _ = w.show();
             let _ = w.unminimize();
             let _ = w.set_focus();
             return;
@@ -256,10 +302,18 @@ fn show_window(app: &AppHandle) {
             .inner_size(1180.0, 760.0)
             .min_inner_size(960.0, 600.0)
             .decorations(false)
+            // Hidden until `ready`: an empty web view is white.
+            .visible(false)
+            .background_color(tauri::window::Color(18, 17, 20, 255))
             .center()
             .build();
-        if let Err(e) = built {
-            eprintln!("window: {e}");
+        match built {
+            Ok(w) => {
+                // Never leave the window invisible, even if the page fails to load.
+                thread::sleep(Duration::from_secs(4));
+                let _ = w.show();
+            }
+            Err(e) => eprintln!("window: {e}"),
         }
     });
 }
@@ -277,6 +331,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         game: Default::default(),
         recording: Default::default(),
         map: Default::default(),
+        marks: Default::default(),
     });
     app.manage(shared.clone());
     allow_folder(&shared, &cfg);
@@ -329,7 +384,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
+            capture, clip_last, buffer, ready, save_frame, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")
