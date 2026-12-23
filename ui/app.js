@@ -37,6 +37,22 @@ const time = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2
 const span = s => s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s / 60} min`;
 const bytes = n => n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
 
+/** "Triple Kill 2026-12-23 14-05-33" is shown as "Triple Kill"; the date has its own place. */
+const label = i => i.name.replace(/ \d{4}-\d\d-\d\d \d\d-\d\d-\d\d/, '');
+const TAGS = { 'Double Kill': '2K', 'Triple Kill': '3K', 'Quad Kill': '4K', Ace: 'ACE', 'Knife Kill': 'KNIFE', Headshot: 'HS', MVP: 'MVP', 'Match Win': 'WIN' };
+const tag = i => TAGS[Object.keys(TAGS).find(t => i.name.startsWith(t))];
+const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+function ago(ms) {
+  const m = (ms - Date.now()) / 6e4;
+  return m > -60 ? relative.format(Math.round(m), 'minute') : m > -1440 ? relative.format(Math.round(m / 60), 'hour') : relative.format(Math.round(m / 1440), 'day');
+}
+/** Colored initials stand in for game artwork, which would need a server. */
+function tile(game) {
+  const hue = [...game].reduce((h, c) => (h * 31 + c.charCodeAt()) % 360, 7);
+  const text = game.split(/[\s-]+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+  return el('i', { className: 'tile', style: `--hue:${hue}`, textContent: text, ariaHidden: 'true' });
+}
+
 // ---------- Library ----------
 
 const PAGES = [
@@ -56,7 +72,7 @@ function renderNav() {
   const games = [...new Set(items.map(i => i.game))].sort()
     .map(g => ({ id: 'game:' + g, name: g, icon: 'game', test: i => i.game === g }));
   const button = p => {
-    const b = el('button', { onclick: () => go(p) }, icon(p.icon), el('span', { textContent: p.name }),
+    const b = el('button', { onclick: () => go(p) }, p.icon === 'game' ? tile(p.name) : icon(p.icon), el('span', { textContent: p.name }),
       p.test && el('small', { textContent: items.filter(p.test).length }));
     if (p.id === page.id) b.setAttribute('aria-current', 'page');
     return b;
@@ -102,18 +118,55 @@ function day(ms) {
   return d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 }
 
-function card(i) {
+function picture(i) {
   const img = el('img', { alt: '' });
   img.dataset.path = i.path;
   seen.observe(img);
-  const thumb = el('div', { className: 'thumb' }, img, i.seconds && el('span', { className: 'badge', textContent: time(i.seconds) }));
+  return img;
+}
+
+/** Plays a muted preview while the pointer rests on a card. */
+function preview(button, thumb, i) {
+  if (!i.seconds) return;
+  let wait;
+  const stop = () => {
+    clearTimeout(wait);
+    const v = thumb.querySelector('video');
+    if (v) { v.removeAttribute('src'); v.load(); v.remove(); } // frees the decoder and the file
+  };
+  button.onmouseenter = () => {
+    wait = setTimeout(() => thumb.append(el('video', { src: convertFileSrc(i.path), muted: true, loop: true, autoplay: true })), 350);
+  };
+  button.onmouseleave = stop;
+  button.addEventListener('click', stop);
+}
+
+/** The newest clip, large, above the grid. */
+function hero(i) {
+  const thumb = el('div', { className: 'thumb' }, picture(i));
+  const b = el('button', { className: 'hero', onclick: () => openViewer(i) }, thumb,
+    el('div', { className: 'hero-text' },
+      el('small', { textContent: 'Latest clip' }),
+      el('b', { textContent: label(i) }),
+      el('div', { className: 'meta' }, tile(i.game), `${i.game} · ${ago(i.time)} · ${time(i.seconds)}`),
+      el('span', { className: 'primary' }, icon('play'), 'Watch')));
+  preview(b, thumb, i);
+  return b;
+}
+
+function card(i) {
+  const t = tag(i);
+  const thumb = el('div', { className: 'thumb' }, picture(i), t && el('span', { className: 'tag', textContent: t }), i.seconds && el('span', { className: 'badge', textContent: time(i.seconds) }));
   if (config.favorites.includes(i.path)) {
     const s = icon('star');
     s.classList.add('fav');
     thumb.append(s);
   }
-  return el('button', { className: 'clip', title: i.name, onclick: () => openViewer(i) }, thumb,
-    el('b', { textContent: i.name }), el('small', { textContent: `${i.game} · ${bytes(i.size)}` }));
+  const b = el('button', { className: 'clip', title: i.name, onclick: () => openViewer(i) }, thumb,
+    el('div', { className: 'about' }, tile(i.game), el('div', {},
+      el('b', { textContent: label(i) }), el('small', { textContent: `${i.game} · ${ago(i.time)}` }))));
+  preview(b, thumb, i);
+  return b;
 }
 
 function visible() {
@@ -132,8 +185,9 @@ function renderLibrary() {
     else box.append(el('p', {}, 'Play a game and press ', el('kbd', { textContent: config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Clip' }), ` to keep the last ${span(config.seconds)}.`));
     return $('view').replaceChildren(box);
   }
-  const groups = Map.groupBy(list, i => day(i.time));
-  $('view').replaceChildren(...[...groups].flatMap(([d, l]) =>
+  const top = page.id === 'all' && !$('search').value && list.find(i => i.seconds);
+  const groups = Map.groupBy(list.filter(i => i !== top), i => day(i.time));
+  $('view').replaceChildren(...(top ? [hero(top)] : []), ...[...groups].flatMap(([d, l]) =>
     [el('h2', { className: 'day', textContent: d }), el('div', { className: 'grid' }, ...l.map(card))]));
 }
 $('search').oninput = renderLibrary;
@@ -148,7 +202,8 @@ function openViewer(i) {
   const isVideo = i.kind !== 'Screenshots';
   $('viewer').classList.toggle('image', !isVideo);
   $('v-name').value = i.name;
-  $('v-info').textContent = [i.game, bytes(i.size)].join(' · ');
+  $('v-tile').replaceChildren(tile(i.game));
+  $('v-info').replaceChildren(el('b', { textContent: i.game }), el('small', { textContent: `${ago(i.time)} · ${bytes(i.size)}` }));
   $('v-fav').classList.toggle('on', config.favorites.includes(i.path));
   $('stage').classList.remove('fill');
   $('v-fit').classList.remove('on');
@@ -217,6 +272,7 @@ $('v-delete').onclick = async () => {
   release();
   try { await call('delete_item', { path: current.path }); toast('Moved to Recycle Bin'); } finally { $('viewer').close(); }
 };
+$('v-name').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } };
 $('v-name').onchange = async () => {
   const from = current;
   release();
@@ -310,7 +366,7 @@ function hotkey(name, label) {
       if (e.key !== 'Escape') {
         const key = e.key === 'Backspace' ? '' : [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.code].filter(Boolean).join('+');
         if (key && Object.entries(config.hotkeys).some(([n, k]) => n !== name && k === key)) toast(`${key} is already used`);
-        else set({ hotkeys: { ...config.hotkeys, [name]: key } });
+        else { set({ hotkeys: { ...config.hotkeys, [name]: key } }); renderStatus(); }
       }
       done();
     };
@@ -431,6 +487,8 @@ function renderStatus() {
   $('dot').className = s.recording ? 'rec' : s.error ? 'bad' : s.buffering ? 'on' : '';
   $('live-title').textContent = s.recording ? 'Recording' : s.game ?? (s.buffering ? 'Desktop' : config.enabled ? 'Waiting for a game' : 'Replay is off');
   $('live-text').textContent = s.error ?? (s.buffering ? `Ready · ${s.gpu ? 'GPU' : 'CPU, no GPU encoder found'} · ${s.encoder}` : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
+  $('live-key').textContent = keyName(config.hotkeys.clip);
+  $('live-key').hidden = !config.hotkeys.clip;
   document.querySelector('[data-capture=clip]').disabled = !s.buffering;
   $('rec').disabled = !s.buffering && !s.recording;
   $('rec').classList.toggle('on', s.recording);
