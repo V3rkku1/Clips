@@ -254,7 +254,7 @@ fn show_window(app: &AppHandle) {
         let built = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
             .title("Clips")
             .inner_size(1180.0, 760.0)
-            .min_inner_size(860.0, 560.0)
+            .min_inner_size(960.0, 600.0)
             .decorations(false)
             .center()
             .build();
