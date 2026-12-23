@@ -62,11 +62,32 @@ pub fn game_name(path: &str, custom: &std::collections::BTreeMap<String, String>
     (at + 3 < parts.len() && !not_games.contains(&name.to_lowercase().as_str())).then(|| name.to_string())
 }
 
+/// A recognized word: text, left, top, height.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub type Word = (String, f32, f32, f32);
+
+/// Joins words at the same height into rows, left to right. Recognition itself splits a row
+/// wherever there is a wide gap, such as the weapon picture between two names.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn rows(mut words: Vec<Word>) -> Vec<String> {
+    let middle = |w: &Word| w.2 + w.3 / 2.0;
+    words.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+    let mut rows: Vec<Vec<Word>> = Vec::new();
+    for w in words {
+        match rows.last_mut() {
+            Some(r) if middle(&w) - middle(&r[0]) < w.3.max(r[0].3) * 0.6 => r.push(w),
+            _ => rows.push(vec![w]),
+        }
+    }
+    rows.iter_mut().for_each(|r| r.sort_by(|a, b| a.1.total_cmp(&b.1)));
+    rows.iter().map(|r| r.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ")).collect()
+}
+
 #[cfg(windows)]
 pub use win::*;
 #[cfg(windows)]
 mod win {
-    use super::{Game, Program, game_name};
+    use super::{Game, Program, game_name, rows};
     use crate::{
         audio::{Input, Queue},
         config::Config,
@@ -304,7 +325,14 @@ mod win {
             writer.WriteBytes(gray)?;
             let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Gray8, width as i32, height as i32)?;
             let result = engine.RecognizeAsync(&bitmap)?.join()?;
-            Ok(result.Lines()?.into_iter().filter_map(|l| Some(l.Text().ok()?.to_string())).collect())
+            let mut words = Vec::new();
+            for line in result.Lines()? {
+                for word in line.Words()? {
+                    let r = word.BoundingRect()?;
+                    words.push((word.Text()?.to_string(), r.X, r.Y, r.Height));
+                }
+            }
+            Ok(rows(words))
         })
     }
 
@@ -326,10 +354,12 @@ mod win {
 
         #[test]
         fn reads_text_from_pixels() {
-            // The shape valorant_watch feeds in: gray, white letters on a mid tone.
+            // Screenshot of the stand-in game in scripts/e2e.ps1, cropped the way valorant_watch does.
             let gray = include_bytes!("../tests/feed.gray");
-            let lines = ocr(gray, 1400, 760).unwrap().join("\n");
-            assert!(lines.contains("Enemy"), "{lines:?}");
+            let lines = ocr(gray, 1400, 1020).unwrap();
+            println!("{lines:?}");
+            assert!(lines.contains(&"Player One Enemy Jett".to_string()), "{lines:?}");
+            assert!(lines.contains(&"Player One Sova Main".to_string()), "{lines:?}");
         }
 
         #[test]
@@ -415,7 +445,14 @@ mod stub {
 
 #[cfg(test)]
 mod tests {
-    use super::game_name;
+    use super::{game_name, rows};
+
+    #[test]
+    fn rows_join_across_gaps() {
+        let w = |t: &str, x, y| (t.to_string(), x, y, 30.0);
+        let words = vec![w("Jett", 700.0, 102.0), w("Mate", 90.0, 201.0), w("One", 90.0, 98.0), w("Player", 10.0, 100.0), w("Sova", 700.0, 199.0)];
+        assert_eq!(rows(words), ["Player One Jett", "Mate Sova"]);
+    }
 
     #[test]
     fn names_games() {

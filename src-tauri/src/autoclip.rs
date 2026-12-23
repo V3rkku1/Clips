@@ -328,7 +328,7 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     area.y += screen.h / 20;
     area.h = recorder::even(screen.h as f64 * 0.35);
     // Text recognition wants letters of roughly 30 px whatever the resolution.
-    let (w, h) = (1400, 760);
+    let (w, h) = (1400, recorder::even(1400.0 * area.h as f64 / area.w as f64));
     let mut child = recorder::watch_area(&area, w, h)?;
     let mut out = child.stdout.take().unwrap();
     let mut frame = vec![0; (w * h) as usize];
