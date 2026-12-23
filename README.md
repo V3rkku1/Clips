@@ -33,6 +33,8 @@ Videos/Clips/
 - **CS2** reports events itself through Valve's Game State Integration. Clips writes `gamestate_integration_clips.cfg` into the CS2 `cfg` folder. Restart CS2 once after the first start.
 - **VALORANT** has no such interface. Clips reads the kill feed off the screen with Windows text recognition, so enter your in-game name in Settings. It does not touch the game process. Kills less than 25 s apart count as one streak.
 
+- **Deathmatch, warmup and arcade modes** make no auto clips unless you turn them on in Settings. CS2 sends its mode; for VALORANT the Riot Client on your PC is asked. If it does not answer, the play is clipped.
+
 ## Limits
 
 - The screen area of the game is captured. A window on top of a borderless game is in the clip.

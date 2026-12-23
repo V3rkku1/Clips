@@ -7,6 +7,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::Path,
+    process::{Command, Stdio},
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
@@ -148,7 +149,7 @@ fn cs2_listen(app: &App, tx: mpsc::Sender<Event>) -> Result<()> {
         *app.map.lock().unwrap() = state["map"]["name"].as_str().map(map_name);
         let weapon = last.as_ref().and_then(|s| s.weapon.clone());
         let cfg = app.cfg.read().unwrap();
-        if cfg.enabled && cfg.cs2_on {
+        if cfg.enabled && cfg.cs2_on && (cfg.arcade || !cs2_arcade(&state["map"])) {
             events.into_iter().filter(|e| cfg.cs2.contains(*e)).try_for_each(|id| tx.send(Event { id, weapon: weapon.clone() }))?;
         }
     }
@@ -176,6 +177,14 @@ fn read_post(mut stream: TcpStream) -> Result<Value> {
     r.take(len).read_to_end(&mut body)?;
     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
     Ok(serde_json::from_slice(&body)?)
+}
+
+/// Modes with endless respawns or no real rounds. Unlisted ones count as normal play.
+fn cs2_arcade(map: &Value) -> bool {
+    map["phase"] == "warmup"
+        || ["deathmatch", "gungameprogressive", "gungametrbomb", "skirmish", "survival", "training", "cooperative", "coopmission"]
+            .iter()
+            .any(|m| map["mode"] == *m)
 }
 
 #[derive(Clone, Default)]
@@ -339,13 +348,70 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
             Ok(l) => l,
             Err(e) => break Err(e),
         };
-        let events = feed.update(&lines, &name, Instant::now());
-        let cfg = app.cfg.read().unwrap();
-        events.into_iter().filter(|e| cfg.valorant.contains(*e)).try_for_each(|id| tx.send(Event { id, weapon: None }))?;
+        let mut events = feed.update(&lines, &name, Instant::now());
+        let cfg = app.cfg.read().unwrap().clone();
+        events.retain(|e| cfg.valorant.contains(*e));
+        // Asked only when there is something to clip. No answer means clip: better one too many.
+        if !events.is_empty() && !cfg.arcade && valorant_queue().is_ok_and(|q| valorant_arcade(&q)) {
+            continue;
+        }
+        events.into_iter().try_for_each(|id| tx.send(Event { id, weapon: None }))?;
     };
     let _ = child.kill();
     let _ = child.wait();
     result
+}
+
+/// The queue being played, from the Riot Client's local interface (on this PC, read only).
+fn valorant_queue() -> Result<String> {
+    let lock = std::env::var("LOCALAPPDATA")? + r"\Riot Games\Riot Client\Config\lockfile";
+    let lock = std::fs::read_to_string(lock)?;
+    let [_, _, port, password, ..] = lock.trim().split(':').collect::<Vec<_>>()[..] else { bail!("unknown lockfile") };
+    let port: u16 = port.parse()?;
+    let get = |path: &str| -> Result<Value> {
+        // Windows ships curl. The password goes through stdin, where other programs cannot see it.
+        // The certificate is self-signed, which is fine for an address that never leaves the PC.
+        let mut c = Command::new("curl");
+        c.args(["-sfk", "--noproxy", "*", "-m", "2", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        sys::hide_console(&mut c);
+        let mut child = c.spawn()?;
+        write!(child.stdin.take().unwrap(), "user = \"riot:{password}\"\nurl = \"https://127.0.0.1:{port}{path}\"\n")?;
+        Ok(serde_json::from_slice(&child.wait_with_output()?.stdout)?)
+    };
+    let me = get("/chat/v1/session")?["puuid"].as_str().context("not signed in")?.to_string();
+    queue_of(&get("/chat/v4/presences")?, &me).context("no queue in presence")
+}
+
+/// The list holds friends too; the details are base64 JSON whose layout moves between patches.
+fn queue_of(presences: &Value, me: &str) -> Option<String> {
+    fn find(v: &Value) -> Option<&str> {
+        match v {
+            Value::Object(o) => o.get("queueId").and_then(Value::as_str).or_else(|| o.values().find_map(find)),
+            _ => None,
+        }
+    }
+    let mine = presences["presences"].as_array()?.iter().find(|p| p["puuid"] == me && p["product"] == "valorant")?;
+    let private: Value = serde_json::from_slice(&base64(mine["private"].as_str()?)?).ok()?;
+    find(&private).map(str::to_string)
+}
+
+fn base64(s: &str) -> Option<Vec<u8>> {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut out, mut bits, mut n) = (Vec::new(), 0u32, 0);
+    for b in s.trim_end_matches('=').bytes() {
+        bits = bits << 6 | ABC.iter().position(|a| *a == b)? as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Arcade modes come and go, so the normal ones are listed. Custom games have no queue.
+fn valorant_arcade(queue: &str) -> bool {
+    !(["", "competitive", "unrated", "swiftplay", "newmap", "custom"].contains(&queue) || queue.starts_with("premier"))
 }
 
 /// Letters and digits only, with characters text recognition mixes up made equal.
@@ -486,6 +552,28 @@ mod tests {
         assert_eq!(title(&e, Some(&map_name("de_dust2"))), "Kill with AWP on Dust 2");
         assert_eq!(title(&Event { id: "win", ..e }, Some(&map_name("workshop/123/de_ancient_night"))), "Match Win on Ancient Night");
         assert_eq!(title(&Event { id: "ace", weapon: None }, None), "Ace");
+    }
+
+    #[test]
+    fn arcade_modes() {
+        assert!(cs2_arcade(&json!({"mode": "deathmatch", "phase": "live"})));
+        assert!(cs2_arcade(&json!({"mode": "competitive", "phase": "warmup"})));
+        assert!(!cs2_arcade(&json!({"mode": "competitive", "phase": "live"})));
+        assert!(!cs2_arcade(&json!({"mode": "scrimcomp2v2", "phase": "live"})), "wingman");
+        for q in ["deathmatch", "hurm", "ggteam", "spikerush"] {
+            assert!(valorant_arcade(q));
+        }
+        for q in ["competitive", "unrated", "swiftplay", "premier-seasonmatch", ""] {
+            assert!(!valorant_arcade(q));
+        }
+        // {"matchPresenceData":{"queueId":"hurm"}} next to a friend in another queue
+        let p = json!({"presences": [
+            {"puuid": "friend", "product": "valorant", "private": "eyJxdWV1ZUlkIjoiY29tcGV0aXRpdmUifQ=="},
+            {"puuid": "me", "product": "league_of_legends", "private": ""},
+            {"puuid": "me", "product": "valorant", "private": "eyJtYXRjaFByZXNlbmNlRGF0YSI6eyJxdWV1ZUlkIjoiaHVybSJ9fQ=="}]});
+        assert_eq!(queue_of(&p, "me").unwrap(), "hurm");
+        assert_eq!(queue_of(&p, "friend").unwrap(), "competitive");
+        assert_eq!(queue_of(&p, "nobody"), None);
     }
 
     #[test]

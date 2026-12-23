@@ -31,6 +31,8 @@ pub struct Config {
     pub mic_volume: f32,
     pub before: u32,
     pub after: u32,
+    /// Auto clips in deathmatch, arms race, warmup and the like.
+    pub arcade: bool,
     pub cs2_on: bool,
     pub cs2: BTreeSet<String>,
     pub valorant_on: bool,
@@ -73,6 +75,7 @@ impl Default for Config {
             mic_volume: 1.0,
             before: 10,
             after: 4,
+            arcade: false,
             cs2_on: true,
             cs2: set(&["double", "triple", "quad", "ace"]),
             valorant_on: true,

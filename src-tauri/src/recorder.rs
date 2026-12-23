@@ -28,6 +28,8 @@ pub struct Source {
     pub y: u32,
     pub w: u32,
     pub h: u32,
+    /// Where the monitor sits on the desktop.
+    pub origin: (i32, i32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,13 +65,17 @@ const QSV: Encoder = Encoder { name: "h264_qsv", gpu: true, qsv: true, args: &["
 const MF: Encoder = Encoder { name: "h264_mf", gpu: true, qsv: false, args: &["-hw_encoding", "1"] };
 const X264: Encoder = Encoder { name: "libx264", gpu: false, qsv: false, args: &["-preset", "ultrafast"] };
 
+/// Set when Direct3D capture does not work at all (no usable GPU): capture through plain Windows calls.
+static NO_D3D: AtomicBool = AtomicBool::new(false);
+
 /// Best first. The capture GPU has to do the encoding, so its vendor decides.
 fn encoders(vendor: u32) -> Vec<Encoder> {
     match vendor {
-        0x10de => vec![NVENC, MF, X264],
-        0x1002 => vec![AMF, MF, X264],
-        0x8086 => vec![QSV, MF, X264],
-        _ => vec![MF, X264],
+        // The second X264 runs with NO_D3D.
+        0x10de => vec![NVENC, MF, X264, X264],
+        0x1002 => vec![AMF, MF, X264, X264],
+        0x8086 => vec![QSV, MF, X264, X264],
+        _ => vec![MF, X264, X264],
     }
 }
 
@@ -94,21 +100,34 @@ fn spec(cfg: &Config, src: Source) -> Spec {
     Spec { w: even(cfg.height as f64 * ratio), h: even(cfg.height as f64), src, fps: cfg.fps, bitrate: cfg.bitrate(), cursor: cfg.cursor }
 }
 
+/// Adds the screen as a source and returns the start of the filter chain.
+/// `input` is how many inputs the command already has.
 #[cfg(windows)]
-fn grab(s: &Source, fps: u32, cursor: bool) -> String {
+fn grab(c: &mut Command, input: u32, s: &Source, fps: u32, cursor: bool) -> String {
+    let cursor = cursor as u8;
+    if NO_D3D.load(Ordering::Relaxed) {
+        let (x, y) = (s.origin.0 + s.x as i32, s.origin.1 + s.y as i32);
+        c.args(["-f", "gdigrab", "-framerate", &fps.to_string(), "-draw_mouse", &cursor.to_string()]);
+        c.args(["-offset_x", &x.to_string(), "-offset_y", &y.to_string(), "-video_size", &format!("{}x{}", s.w, s.h), "-i", "desktop"]);
+        return format!("[{input}:v]null");
+    }
+    c.args(["-init_hw_device", &format!("d3d11va=d:{}", s.adapter), "-filter_hw_device", "d"]);
     format!(
-        "ddagrab=output_idx={}:framerate={fps}:draw_mouse={}:video_size={}x{}:offset_x={}:offset_y={}",
-        s.output, cursor as u8, s.w, s.h, s.x, s.y
+        "ddagrab=output_idx={}:framerate={fps}:draw_mouse={cursor}:video_size={}x{}:offset_x={}:offset_y={}",
+        s.output, s.w, s.h, s.x, s.y
     )
 }
 
 /// Test card, so everything after the capture step runs on a non-Windows dev machine.
 #[cfg(not(windows))]
-fn grab(s: &Source, fps: u32, _cursor: bool) -> String {
+fn grab(_: &mut Command, _: u32, s: &Source, fps: u32, _cursor: bool) -> String {
     format!("testsrc2=size={}x{}:rate={fps},realtime,format=bgra", s.w, s.h)
 }
 
-const DOWNLOAD: &str = if cfg!(windows) { "hwdownload,format=bgra," } else { "" };
+/// Filter that brings frames from the GPU to the CPU, where needed.
+fn download() -> &'static str {
+    if cfg!(windows) && !NO_D3D.load(Ordering::Relaxed) { "hwdownload,format=bgra," } else { "" }
+}
 
 pub fn ffmpeg() -> Command {
     let bundled = std::env::current_exe().ok().map(|p| p.with_file_name("ffmpeg.exe")).filter(|p| p.exists());
@@ -116,12 +135,6 @@ pub fn ffmpeg() -> Command {
     c.args(["-hide_banner", "-loglevel", "error", "-nostats", "-y"]);
     sys::hide_console(&mut c);
     c
-}
-
-fn device_args(c: &mut Command, src: &Source) {
-    if cfg!(windows) {
-        c.args(["-init_hw_device", &format!("d3d11va=d:{}", src.adapter), "-filter_hw_device", "d"]);
-    }
 }
 
 fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64) -> Command {
@@ -135,19 +148,19 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64) ->
         )
     } else {
         format!(
-            "{DOWNLOAD}scale={}:{}:out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
-            s.w, s.h
+            "{}scale={}:{}:out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+            download(), s.w, s.h
         )
     };
     let mut c = ffmpeg();
-    device_args(&mut c, &s.src);
     c.args(["-f", "s16le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"]);
+    let screen = grab(&mut c, 1, &s.src, s.fps, s.cursor);
     // Audio time 0 is `audio_start`; shift video by however long the capture took to come up,
     // plus the 40 ms every sound waits in the mixer.
     let audio_start = audio_start - 0.04;
     c.args([
         "-filter_complex",
-        &format!("{},setpts='PTS+if(eq(N,0),st(0,(time(0)-{audio_start:.3})/TB),ld(0))',{scale}[v]", grab(&s.src, s.fps, s.cursor)),
+        &format!("{},setpts='PTS+if(eq(N,0),st(0,(time(0)-{audio_start:.3})/TB),ld(0))',{scale}[v]", screen),
         "-map", "[v]", "-map", "0:a", "-c:v", enc.name,
     ]);
     c.args(enc.args);
@@ -288,7 +301,9 @@ pub fn supervise(app: Arc<App>) {
                     finish_recording(&app);
                     app.ring.lock().unwrap().clear();
                 }
-                match Session::start(&app, w.clone(), &encoders(w.src.vendor)[encoder]) {
+                let list = encoders(w.src.vendor);
+                NO_D3D.store(encoder + 1 == list.len(), Ordering::Relaxed);
+                match Session::start(&app, w.clone(), &list[encoder]) {
                     Ok(s) => session = Some(s),
                     Err(e) => {
                         error = Some(format!("{e:#}"));
@@ -365,8 +380,8 @@ pub fn screenshot(app: &App) -> Result<PathBuf> {
     let path = library::new_file(app, "Screenshots", &app.title("Screenshot"), "png")?;
     let width = if cfg.stretch { even(s.src.h as f64 * 16.0 / 9.0) } else { s.src.w };
     let mut c = ffmpeg();
-    device_args(&mut c, &s.src);
-    c.args(["-filter_complex", &format!("{},{DOWNLOAD}scale={width}:{},setsar=1,format=rgb24", grab(&s.src, 30, s.cursor), s.src.h), "-frames:v", "1"]).arg(&path);
+    let screen = grab(&mut c, 0, &s.src, 30, s.cursor);
+    c.args(["-filter_complex", &format!("{screen},{}scale={width}:{},setsar=1,format=rgb24", download(), s.src.h), "-frames:v", "1"]).arg(&path);
     run(c)?;
     Ok(path)
 }
@@ -374,8 +389,8 @@ pub fn screenshot(app: &App) -> Result<PathBuf> {
 /// Grayscale frames of one screen area, twice a second, for text recognition.
 pub fn watch_area(src: &Source, w: u32, h: u32) -> Result<Child> {
     let mut c = ffmpeg();
-    device_args(&mut c, src);
-    c.args(["-filter_complex", &format!("{},{DOWNLOAD}scale={w}:{h}:flags=lanczos,format=gray", grab(src, 2, false)), "-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
+    let screen = grab(&mut c, 0, src, 2, false);
+    c.args(["-filter_complex", &format!("{screen},{}scale={w}:{h}:flags=lanczos,format=gray", download()), "-f", "rawvideo", "-flush_packets", "1", "pipe:1"]);
     Ok(c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?)
 }
 
@@ -413,7 +428,7 @@ mod tests {
     use crate::ring::Ring;
 
     fn src(w: u32, h: u32) -> Source {
-        Source { adapter: 0, output: 0, vendor: 0, x: 0, y: 0, w, h }
+        Source { adapter: 0, output: 0, vendor: 0, x: 0, y: 0, w, h, origin: (0, 0) }
     }
 
     #[test]
@@ -440,9 +455,11 @@ mod tests {
         println!("{source:?}");
         let cfg = Config { height: 720, fps: 30, ..Default::default() };
         let s = spec(&cfg, source.clone());
-        for enc in encoders(source.vendor) {
+        let list = encoders(source.vendor);
+        for (n, enc) in list.iter().enumerate() {
+            NO_D3D.store(n + 1 == list.len(), Ordering::Relaxed);
             let epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
-            let mut child = capture_command(&s, &enc, epoch, 100.0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut child = capture_command(&s, enc, epoch, 100.0).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             let (mut pipe, t0) = (child.stdin.take().unwrap(), Instant::now());
             thread::spawn(move || {
                 let mut sent = 0;
@@ -465,8 +482,15 @@ mod tests {
                     r.lock().unwrap().feed(&buf[..n], Instant::now());
                 }
             });
-            thread::sleep(Duration::from_secs(6));
-            let alive = child.try_wait().unwrap().is_none();
+            // An encoder this machine lacks gives up at once.
+            let mut alive = true;
+            for _ in 0..12 {
+                thread::sleep(Duration::from_millis(500));
+                alive = child.try_wait().unwrap().is_none();
+                if !alive {
+                    break;
+                }
+            }
             let chunks = ring.lock().unwrap().last(Duration::from_secs(3), Instant::now());
             let _ = child.kill();
             let _ = child.wait();

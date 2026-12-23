@@ -177,7 +177,7 @@ mod win {
             area = (x0, y0, x1 - x0, y1 - y0);
         }
         let (x, y, w, h) = area;
-        (w >= 64 && h >= 64).then_some(Source { adapter, output, vendor, x: x as u32, y: y as u32, w: w as u32 & !1, h: h as u32 & !1 })
+        (w >= 64 && h >= 64).then_some(Source { adapter, output, vendor, x: x as u32, y: y as u32, w: w as u32 & !1, h: h as u32 & !1, origin: (r.left, r.top) })
     }
 
     fn find_output(monitor: HMONITOR) -> Option<(u32, u32, u32, RECT)> {
@@ -380,7 +380,7 @@ mod stub {
         Some(Game { name: "Counter-Strike 2".into(), pid: 1, hwnd: 0 })
     }
     pub fn source(_: Option<&Game>) -> Option<Source> {
-        Some(Source { adapter: 0, output: 0, vendor: 0, x: 0, y: 0, w: 1280, h: 960 })
+        Some(Source { adapter: 0, output: 0, vendor: 0, x: 0, y: 0, w: 1280, h: 960, origin: (0, 0) })
     }
     pub fn processes() -> Vec<(u32, u32, String)> {
         vec![]

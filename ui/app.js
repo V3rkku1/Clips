@@ -484,6 +484,7 @@ async function renderSettings() {
     group(
       row('Before the play', slider('Seconds before', config.before, [3, 60, 1], span, x => { set({ before: x }); estimate(); })),
       row('After the play', slider('Seconds after', config.after, [0, 20, 1], span, x => { set({ after: x }); estimate(); }), 'A second kill in this time joins the same clip'),
+      switchRow('Deathmatch and arcade modes', 'arcade', 'Also warmup, Arms Race, Team Deathmatch, Spike Rush. Your clip key always works.'),
     ),
     el('div', { className: 'group', style: 'margin-top:12px' },
       row('Counter-Strike 2', toggle('Counter-Strike 2', config.cs2On, async on => {

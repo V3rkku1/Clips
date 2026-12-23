@@ -65,8 +65,8 @@ function Save-Screen($name) {
   [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
   $bmp.Save("$out\$name.png")
 }
-function Send-Kills($n) {
-  $body = @{ provider = @{ steamid = '1' }; map = @{ phase = 'live'; name = 'de_mirage' }; player = @{ steamid = '1'; team = 'CT'; state = @{ round_kills = $n; round_killhs = 0 }; match_stats = @{ deaths = 0; mvps = 0 }; weapons = @{ weapon_0 = @{ name = 'weapon_ak47'; type = 'Rifle'; state = 'active' } } } } | ConvertTo-Json -Depth 5
+function Send-Kills($n, $mode = 'competitive') {
+  $body = @{ provider = @{ steamid = '1' }; map = @{ phase = 'live'; mode = $mode; name = 'de_mirage' }; player = @{ steamid = '1'; team = 'CT'; state = @{ round_kills = $n; round_killhs = 0 }; match_stats = @{ deaths = 0; mvps = 0 }; weapons = @{ weapon_0 = @{ name = 'weapon_ak47'; type = 'Rifle'; state = 'active' } } } } | ConvertTo-Json -Depth 5
   Invoke-WebRequest http://127.0.0.1:38476 -Method Post -Body $body -UseBasicParsing | Out-Null
 }
 Add-Type -Name Keys -Namespace Win -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);'
@@ -86,6 +86,10 @@ try {
   [Win.Keys]::keybd_event(0x77, 0, 0, 0); [Win.Keys]::keybd_event(0x77, 0, 2, 0)
   $clip = Wait-File '* Clip *.mp4' 10
   "F8 to file: $($watch.ElapsedMilliseconds) ms" | Out-Host
+
+  0, 1, 2, 3 | ForEach-Object { Send-Kills $_ deathmatch; Start-Sleep -Milliseconds 300 }
+  Start-Sleep 6
+  if (Get-ChildItem $lib -Recurse -Filter '*Kill*') { throw 'Deathmatch was clipped' }
 
   0, 1, 2, 3 | ForEach-Object { Send-Kills $_; Start-Sleep -Milliseconds 700 }
   $triple = Wait-File 'Triple Kill with AK-47 on Mirage *.mp4' 15
