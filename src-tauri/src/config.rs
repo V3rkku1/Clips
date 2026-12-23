@@ -48,6 +48,10 @@ pub struct Config {
     /// User-added games: lowercase exe name to display name.
     pub games: BTreeMap<String, String>,
     pub sound: bool,
+    /// Also when the app took the clip by itself.
+    pub auto_sound: bool,
+    /// File name of your own sound, empty for ours. The sound itself is `App::own_sound`.
+    pub sound_name: String,
     /// Short message over the game when something was saved.
     pub popup: bool,
     /// Library limit in GB, 0 for none.
@@ -105,6 +109,8 @@ impl Default for Config {
             hotkeys: Hotkeys::default(),
             games: BTreeMap::new(),
             sound: true,
+            auto_sound: true,
+            sound_name: String::new(),
             popup: true,
             max_gb: 0,
             autostart: false,

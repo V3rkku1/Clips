@@ -681,7 +681,21 @@ async function renderSettings() {
         set({ maxGb: +e.target.value });
         if (+e.target.value && items.reduce((a, i) => a + i.size, 0) > e.target.value * 1e9) toast('Your library is bigger than that. The oldest files move to the Recycle Bin after your next clip.');
       } }, ...[0, 10, 25, 50, 100, 250, 500, 1000].map(n => el('option', { value: n, textContent: n ? `${n} GB` : 'No limit', selected: config.maxGb === n }))), 'Then the oldest clips and recordings move to the Recycle Bin. Never favorites or screenshots.'),
-      switchRow('Sound when a clip is saved', 'sound'),
+      switchRow('Sound when a clip is saved', 'sound', null, true),
+      ...(config.sound ? [
+        switchRow('Sound for auto clips', 'autoSound', 'Off: only when you press a key'),
+        row('Sound effect', el('div', { className: 'slide' },
+          el('button', { className: 'soft', textContent: 'Play', onclick: () => call('play_sound') }),
+          config.soundName ? el('button', { className: 'soft', textContent: 'Reset', onclick: () => save({ soundName: '' }).then(renderSettings, () => {}) }) : '',
+          el('button', { className: 'soft', textContent: 'Change…', onclick: async () => {
+            const path = await tauriDialog.open({ filters: [{ name: 'Sound', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus'] }] });
+            if (!path) return;
+            await call('set_sound', { path });
+            await save({ soundName: path.split(/[\\/]/).pop() });
+            renderSettings();
+            call('play_sound');
+          } })), config.soundName || 'Standard. Yours can be up to 5 seconds long.'),
+      ] : []),
       switchRow('Message over the game', 'popup', 'Shows for two seconds what was saved. It is not visible in clips.'),
       switchRow('Open at login', 'autostart', 'Starts hidden in the tray'),
     ));

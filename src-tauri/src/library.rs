@@ -372,6 +372,19 @@ pub fn frame(path: &Path, at: f64, crop: Option<[f64; 4]>) -> Result<PathBuf> {
     render(c, out)
 }
 
+/// Any sound file as the wav Windows can play, at most five seconds.
+pub fn convert_sound(from: &Path, to: &Path) -> Result<()> {
+    if !from.is_file() {
+        bail!("That file no longer exists");
+    }
+    fs::create_dir_all(to.parent().context("no folder")?)?;
+    let new = to.with_extension("new.wav");
+    let mut c = recorder::ffmpeg();
+    c.arg("-i").arg(from).args(["-map", "0:a:0", "-t", "5", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"]);
+    render(c, new.clone()).context("This file has no sound that can be used")?;
+    Ok(fs::rename(new, to)?)
+}
+
 /// Several clips, one after the other, as one 1080p video.
 pub fn montage(app: &App, paths: &[PathBuf]) -> Result<PathBuf> {
     if !(2..=30).contains(&paths.len()) {
@@ -468,6 +481,11 @@ mod tests {
         assert!(export(&clip, &Export { crop: Some([0.9, 0.0, 0.5, 0.5]), ..cut() }).is_err());
         let small = export(&clip, &Export { vertical: true, mute: true, max_mb: Some(0.2), ..cut() }).unwrap();
         assert!(small.metadata().unwrap().len() < 200_000);
+
+        let wav = dir.join("own/sound.wav");
+        convert_sound(&clip, &wav).unwrap();
+        assert_eq!(wav.metadata().unwrap().len() / 100_000, 9, "five seconds of 48 kHz stereo");
+        assert!(convert_sound(&small, &wav).is_err() && wav.exists(), "a bad file must not remove the old sound");
 
         assert!(has_sound(&clip) && !has_sound(&small));
         for path in [&clip, &small] {

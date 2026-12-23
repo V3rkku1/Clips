@@ -93,18 +93,28 @@ impl App {
         ago.map(|(t, id)| format!("{t:.2}={id}")).collect::<Vec<_>>().join(",")
     }
 
+    fn own_sound(&self) -> PathBuf {
+        self.handle.path().app_config_dir().unwrap_or_default().join("sound.wav")
+    }
+
+    fn beep(&self) {
+        let own = !self.cfg.read().unwrap().sound_name.is_empty();
+        sys::beep(Some(self.own_sound()).filter(|p| own && p.exists()));
+    }
+
     pub fn error(&self, message: String) {
         eprintln!("{message}");
         let _ = self.handle.emit("problem", message);
     }
 
     /// Tells the player (sound) and the window (event) how a capture went.
-    pub fn emit_saved(&self, result: &Result<PathBuf>) {
-        let (sound, popup) = { let c = self.cfg.read().unwrap(); (c.sound, c.popup) };
+    /// `auto`: nobody pressed a key for it.
+    pub fn emit_saved(&self, result: &Result<PathBuf>, auto: bool) {
+        let (sound, popup) = { let c = self.cfg.read().unwrap(); (c.sound && (c.auto_sound || !auto), c.popup) };
         let (title, text) = match result {
             Ok(path) => {
                 if sound {
-                    sys::beep();
+                    self.beep();
                 }
                 let _ = self.handle.emit("saved", path);
                 let kind = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy();
@@ -134,16 +144,16 @@ fn text(e: impl Into<anyhow::Error>) -> String {
 }
 
 fn clip(app: &App, seconds: f32) {
-    app.emit_saved(&recorder::save_clip(app, seconds, &app.title("Clip")));
+    app.emit_saved(&recorder::save_clip(app, seconds, &app.title("Clip")), false);
 }
 
 fn act(app: &App, action: &str) {
     match action {
         "clip" => clip(app, app.cfg.read().unwrap().seconds as f32),
         "long" => clip(app, app.cfg.read().unwrap().long_seconds as f32),
-        "screenshot" => app.emit_saved(&recorder::screenshot(app)),
+        "screenshot" => app.emit_saved(&recorder::screenshot(app), false),
         "record" => match recorder::toggle_recording(app) {
-            Ok(None) if app.cfg.read().unwrap().sound => sys::beep(),
+            Ok(None) if app.cfg.read().unwrap().sound => app.beep(),
             Err(e) if app.status.lock().unwrap().recording || app.recording.lock().unwrap().is_none() => app.error(text(e)),
             _ => {}
         },
@@ -295,6 +305,17 @@ fn montage(app: Shared, paths: Vec<PathBuf>) -> Reply<PathBuf> {
     paths.and_then(|p| library::montage(&app, &p)).map_err(text)
 }
 
+/// Takes a sound file of the player for saved clips.
+#[tauri::command(async)]
+fn set_sound(app: Shared, path: PathBuf) -> Reply<()> {
+    library::convert_sound(&path, &app.own_sound()).map_err(text)
+}
+
+#[tauri::command(async)]
+fn play_sound(app: Shared) {
+    app.beep();
+}
+
 /// Puts the file itself on the clipboard, ready to paste into a chat.
 #[tauri::command(async)]
 fn copy_item(app: Shared, path: PathBuf) -> Reply<()> {
@@ -429,7 +450,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
+            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, set_sound, play_sound, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")

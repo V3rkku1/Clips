@@ -75,7 +75,7 @@ mod win {
     use anyhow::Result;
     use std::{
         collections::{BTreeSet, VecDeque},
-        os::windows::{io::AsRawHandle, process::CommandExt},
+        os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt},
         path::PathBuf,
         process::{Child, Command},
         sync::{
@@ -96,7 +96,7 @@ mod win {
                     SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT, UpdateWindow,
                 },
             },
-            Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
+            Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_MEMORY, SND_NODEFAULT},
             System::{
                 Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
                 Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
@@ -314,7 +314,13 @@ mod win {
         Ok(())
     }
 
-    pub fn beep() {
+    /// Plays a wav file, or our own sound.
+    pub fn beep(own: Option<PathBuf>) {
+        if let Some(path) = own {
+            let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let _ = unsafe { PlaySoundW(PCWSTR(path.as_ptr()), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT) };
+            return;
+        }
         static WAV: &[u8] = include_bytes!("../clip.wav");
         let _ = unsafe { PlaySoundW(PCWSTR(WAV.as_ptr().cast()), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
     }
@@ -460,7 +466,7 @@ mod stub {
         }
         Ok(())
     }
-    pub fn beep() {}
+    pub fn beep(_: Option<PathBuf>) {}
     pub fn popup(_: String, _: String) {}
     pub fn steam_dir() -> Option<PathBuf> {
         None

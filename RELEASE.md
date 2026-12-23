@@ -8,6 +8,10 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.5.1**
+- Your own sound effect for saved clips: mp3, wav and others
+- The sound can be off for auto clips only
+
 **New in 0.5**
 - Separate sound tracks: turn Discord, music or your microphone down or off after recording, in the player
 - "Clip saved" message over the game, which clips do not show. Works in windowed and borderless mode

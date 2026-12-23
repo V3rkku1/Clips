@@ -536,7 +536,7 @@ pub fn finish_recording(app: &App) -> Option<Result<PathBuf>> {
         written.context("Recording stopped early, the disk refused a write")?;
         Ok(mp4)
     });
-    app.emit_saved(&result);
+    app.emit_saved(&result, false);
     Some(result)
 }
 
