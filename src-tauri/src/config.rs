@@ -1,0 +1,147 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+use tauri::{AppHandle, Manager};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Config {
+    pub folder: PathBuf,
+    pub enabled: bool,
+    /// Keep buffering the primary monitor when no game is open.
+    pub desktop: bool,
+    pub seconds: u32,
+    pub fps: u32,
+    pub height: u32,
+    /// Bits per pixel multiplier: 0 low, 1 standard, 2 high.
+    pub quality: u8,
+    /// Scale any game resolution to fill 16:9.
+    pub stretch: bool,
+    /// "auto", or the ratio the game draws at inside black bars, e.g. "4:3".
+    pub aspect: String,
+    pub cursor: bool,
+    /// Volumes are 0..=2; 0 means not captured.
+    pub all_audio: bool,
+    pub game_volume: f32,
+    pub apps: BTreeMap<String, f32>,
+    pub mic: bool,
+    pub mic_device: String,
+    pub mic_volume: f32,
+    pub before: u32,
+    pub after: u32,
+    pub cs2_on: bool,
+    pub cs2: BTreeSet<String>,
+    pub valorant_on: bool,
+    pub valorant: BTreeSet<String>,
+    pub valorant_name: String,
+    pub hotkeys: Hotkeys,
+    /// User-added games: lowercase exe name to display name.
+    pub games: BTreeMap<String, String>,
+    pub sound: bool,
+    pub autostart: bool,
+    pub favorites: BTreeSet<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Hotkeys {
+    pub clip: String,
+    pub screenshot: String,
+    pub record: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        Config {
+            folder: PathBuf::new(),
+            enabled: true,
+            desktop: false,
+            seconds: 15,
+            fps: 60,
+            height: 1080,
+            quality: 1,
+            stretch: true,
+            aspect: "auto".into(),
+            cursor: false,
+            all_audio: false,
+            game_volume: 1.0,
+            apps: BTreeMap::new(),
+            mic: false,
+            mic_device: String::new(),
+            mic_volume: 1.0,
+            before: 10,
+            after: 4,
+            cs2_on: true,
+            cs2: set(&["double", "triple", "quad", "ace"]),
+            valorant_on: true,
+            valorant: set(&["double", "triple", "quad", "ace"]),
+            valorant_name: String::new(),
+            hotkeys: Hotkeys {
+                clip: "F8".into(),
+                screenshot: "F9".into(),
+                record: "F10".into(),
+            },
+            games: BTreeMap::new(),
+            sound: true,
+            autostart: false,
+            favorites: BTreeSet::new(),
+        }
+    }
+}
+
+impl Config {
+    /// The UI is trusted to be ours, not to be right: bad numbers would reach ffmpeg.
+    pub fn clamp(mut self) -> Self {
+        self.seconds = self.seconds.clamp(5, 600);
+        self.before = self.before.clamp(3, 120);
+        self.after = self.after.clamp(0, 30);
+        self.fps = self.fps.clamp(15, 120);
+        self.height = self.height.clamp(420, 2160);
+        self.quality = self.quality.min(2);
+        self
+    }
+
+    /// Longest clip anything can ask for, including a multi-kill still in progress.
+    pub fn buffer_seconds(&self) -> u32 {
+        let auto = self.before + self.after + crate::autoclip::STREAK_SECONDS;
+        self.seconds.max(if self.cs2_on || self.valorant_on { auto } else { 0 })
+    }
+
+    pub fn bitrate(&self) -> u64 {
+        let pixels = (self.height * self.height * 16 / 9) as f64;
+        // Motion between frames shrinks as fps rises, so bitrate grows slower than linearly.
+        let fps = 60.0 * (self.fps as f64 / 60.0).powf(0.7);
+        (pixels * fps * [0.06, 0.12, 0.2][self.quality as usize]) as u64
+    }
+}
+
+fn file(app: &AppHandle) -> PathBuf {
+    app.path().app_config_dir().expect("no config dir").join("config.json")
+}
+
+pub fn load(app: &AppHandle) -> Config {
+    let path = file(app);
+    let mut cfg: Config = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            // Keep the unreadable file: the next save would otherwise destroy it.
+            eprintln!("config unreadable, using defaults: {e}");
+            let _ = std::fs::rename(&path, path.with_extension("bad.json"));
+            Config::default()
+        }),
+        Err(_) => Config::default(),
+    };
+    if cfg.folder.as_os_str().is_empty() {
+        cfg.folder = app.path().video_dir().or_else(|_| app.path().home_dir()).unwrap_or_default().join("Clips");
+    }
+    cfg.clamp()
+}
+
+pub fn save(app: &AppHandle, cfg: &Config) -> anyhow::Result<()> {
+    let path = file(app);
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(cfg)?)?;
+    Ok(std::fs::rename(tmp, path)?)
+}

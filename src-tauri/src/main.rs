@@ -1,0 +1,326 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio;
+mod autoclip;
+mod config;
+mod library;
+mod recorder;
+mod ring;
+mod sys;
+
+use anyhow::Result;
+use config::Config;
+use library::{Export, Item};
+use recorder::Status;
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, Mutex, RwLock},
+    thread,
+    time::Instant,
+};
+use tauri::{
+    AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder,
+    menu::{MenuBuilder, MenuItemBuilder},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+pub struct App {
+    pub handle: AppHandle,
+    pub cache: PathBuf,
+    pub started: Instant,
+    pub cfg: RwLock<Config>,
+    pub ring: Mutex<ring::Ring>,
+    pub status: Mutex<Status>,
+    pub game: Mutex<Option<sys::Game>>,
+    pub recording: Mutex<Option<PathBuf>>,
+}
+
+impl App {
+    pub fn set_status(&self, change: impl FnOnce(&mut Status)) {
+        let mut s = self.status.lock().unwrap();
+        let before = s.clone();
+        change(&mut s);
+        if *s != before {
+            let _ = self.handle.emit("status", &*s);
+        }
+    }
+
+    pub fn error(&self, message: String) {
+        eprintln!("{message}");
+        let _ = self.handle.emit("problem", message);
+    }
+
+    /// Tells the player (sound) and the window (event) how a capture went.
+    pub fn emit_saved(&self, result: &Result<PathBuf>) {
+        match result {
+            Ok(path) => {
+                if self.cfg.read().unwrap().sound {
+                    sys::beep();
+                }
+                let _ = self.handle.emit("saved", path);
+            }
+            Err(e) => self.error(format!("{e:#}")),
+        }
+    }
+}
+
+type Shared<'a> = State<'a, Arc<App>>;
+type Reply<T> = std::result::Result<T, String>;
+
+fn text(e: impl Into<anyhow::Error>) -> String {
+    format!("{:#}", e.into())
+}
+
+fn act(app: &App, action: &str) {
+    match action {
+        "clip" => {
+            let seconds = app.cfg.read().unwrap().seconds as f32;
+            app.emit_saved(&recorder::save_clip(app, seconds, "Clip"));
+        }
+        "screenshot" => app.emit_saved(&recorder::screenshot(app)),
+        "record" => match recorder::toggle_recording(app) {
+            Ok(None) if app.cfg.read().unwrap().sound => sys::beep(),
+            Err(e) if app.status.lock().unwrap().recording || app.recording.lock().unwrap().is_none() => app.error(text(e)),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+#[tauri::command(async)]
+fn capture(app: Shared, action: String) {
+    act(&app, &action);
+}
+
+#[tauri::command(async)]
+fn state(app: Shared) -> Value {
+    json!({ "config": *app.cfg.read().unwrap(), "status": *app.status.lock().unwrap() })
+}
+
+#[tauri::command(async)]
+fn buffered(app: Shared) -> f32 {
+    app.ring.lock().unwrap().seconds()
+}
+
+#[tauri::command(async)]
+fn set_config(app: Shared, config: Config) -> Reply<()> {
+    let new = config.clamp();
+    if !new.folder.is_absolute() {
+        return Err("Choose a full folder path".into());
+    }
+    let old = app.cfg.read().unwrap().clone();
+    if new.hotkeys != old.hotkeys
+        && let Err(e) = bind_hotkeys(&app, &new)
+    {
+        let _ = bind_hotkeys(&app, &old);
+        return Err(e);
+    }
+    if new.autostart != old.autostart {
+        let a = app.handle.autolaunch();
+        if new.autostart { a.enable() } else { a.disable() }.map_err(text)?;
+    }
+    if new.folder != old.folder {
+        allow_folder(&app, &new);
+    }
+    config::save(&app.handle, &new).map_err(text)?;
+    *app.cfg.write().unwrap() = new;
+    Ok(())
+}
+
+/// Lets the window show videos from the library, and nothing else on the disk.
+fn allow_folder(app: &App, cfg: &Config) {
+    let scope = app.handle.asset_protocol_scope();
+    let _ = std::fs::create_dir_all(&cfg.folder);
+    let _ = scope.allow_directory(&cfg.folder, true);
+    let _ = scope.allow_directory(app.cache.join("thumbs"), true);
+}
+
+fn bind_hotkeys(app: &Arc<App>, cfg: &Config) -> Reply<()> {
+    let keys = app.handle.global_shortcut();
+    keys.unregister_all().map_err(text)?;
+    for (key, action) in [(&cfg.hotkeys.clip, "clip"), (&cfg.hotkeys.screenshot, "screenshot"), (&cfg.hotkeys.record, "record")] {
+        if key.is_empty() {
+            continue;
+        }
+        let a = app.clone();
+        keys.on_shortcut(key.as_str(), move |_, _, e| {
+            if e.state == ShortcutState::Pressed {
+                let a = a.clone();
+                thread::spawn(move || act(&a, action));
+            }
+        })
+        .map_err(|e| format!("{key} cannot be used: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn list_items(app: Shared) -> Vec<Item> {
+    let folder = app.cfg.read().unwrap().folder.clone();
+    library::list(&folder)
+}
+
+#[tauri::command(async)]
+fn thumbnail(app: Shared, path: PathBuf) -> Reply<PathBuf> {
+    library::owned(&app, &path).and_then(|p| library::thumbnail(&app, &p)).map_err(text)
+}
+
+#[tauri::command(async)]
+fn rename_item(app: Shared, path: PathBuf, name: String) -> Reply<PathBuf> {
+    let to = library::owned(&app, &path).and_then(|p| library::rename(&p, &name)).map_err(text)?;
+    let mut cfg = app.cfg.write().unwrap();
+    if cfg.favorites.remove(&path) {
+        cfg.favorites.insert(to.clone());
+        config::save(&app.handle, &cfg).map_err(text)?;
+    }
+    Ok(to)
+}
+
+/// To the recycle bin.
+#[tauri::command(async)]
+fn delete_item(app: Shared, path: PathBuf) -> Reply<()> {
+    library::owned(&app, &path).map_err(text)?;
+    trash::delete(&path).map_err(text)
+}
+
+#[tauri::command(async)]
+fn export_item(app: Shared, path: PathBuf, options: Export) -> Reply<PathBuf> {
+    library::owned(&app, &path).and_then(|p| library::export(&p, &options)).map_err(text)
+}
+
+/// Puts the file itself on the clipboard, ready to paste into a chat.
+#[tauri::command(async)]
+fn copy_item(app: Shared, path: PathBuf) -> Reply<()> {
+    let path = library::owned(&app, &path).map_err(text)?;
+    let mut c = Command::new("powershell");
+    c.args(["-NoProfile", "-Command", "Set-Clipboard -LiteralPath $env:CLIP"]).env("CLIP", path);
+    sys::hide_console(&mut c);
+    c.status().map_err(text)?.success().then_some(()).ok_or_else(|| "Could not copy".into())
+}
+
+#[tauri::command(async)]
+fn reveal(app: Shared, path: Option<PathBuf>) -> Reply<()> {
+    let mut c = Command::new("explorer");
+    match path {
+        Some(p) => c.arg("/select,").arg(library::owned(&app, &p).map_err(text)?),
+        None => c.arg(&app.cfg.read().unwrap().folder),
+    };
+    c.spawn().map(drop).map_err(text)
+}
+
+#[tauri::command(async)]
+fn devices() -> Value {
+    json!({ "apps": sys::audio_apps().unwrap_or_default(), "mics": sys::mics().unwrap_or_default(), "programs": sys::open_programs() })
+}
+
+/// (Re)writes the CS2 config; Ok(true) means CS2 has to be restarted once.
+#[tauri::command(async)]
+fn setup_cs2() -> Reply<bool> {
+    let steam = sys::steam_dir().ok_or("Steam is not installed")?;
+    autoclip::install_cs2(&steam).map_err(text)
+}
+
+/// The window only exists while it is open; the recorder needs no web view.
+fn show_window(app: &AppHandle) {
+    let app = app.clone();
+    // Building a window inside an event handler deadlocks on Windows.
+    thread::spawn(move || {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+            return;
+        }
+        let built = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .title("Clips")
+            .inner_size(1180.0, 760.0)
+            .min_inner_size(860.0, 560.0)
+            .decorations(false)
+            .center()
+            .build();
+        if let Err(e) = built {
+            eprintln!("window: {e}");
+        }
+    });
+}
+
+fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let cfg = config::load(&handle);
+    let shared = Arc::new(App {
+        cache: handle.path().app_cache_dir()?,
+        handle: handle.clone(),
+        started: Instant::now(),
+        cfg: RwLock::new(cfg.clone()),
+        ring: Default::default(),
+        status: Default::default(),
+        game: Default::default(),
+        recording: Default::default(),
+    });
+    app.manage(shared.clone());
+    allow_folder(&shared, &cfg);
+    if let Err(e) = bind_hotkeys(&shared, &cfg) {
+        shared.set_status(|s| s.error = Some(e));
+    }
+    if cfg.cs2_on {
+        let _ = setup_cs2(); // no CS2 installed is fine
+    }
+
+    let menu = MenuBuilder::new(app)
+        .item(&MenuItemBuilder::with_id("open", "Open Clips").build(app)?)
+        .item(&MenuItemBuilder::with_id("clip", "Save Clip").build(app)?)
+        .separator()
+        .item(&MenuItemBuilder::with_id("quit", "Quit").build(app)?)
+        .build()?;
+    TrayIconBuilder::new()
+        .icon(app.default_window_icon().ok_or("no icon")?.clone())
+        .tooltip("Clips")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id().as_ref() {
+            "open" => show_window(app),
+            "quit" => app.exit(0),
+            action => {
+                let (a, action) = (app.state::<Arc<App>>().inner().clone(), action.to_string());
+                thread::spawn(move || act(&a, &action));
+            }
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                show_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
+    autoclip::start(shared.clone());
+    thread::spawn(move || recorder::supervise(shared));
+    if !std::env::args().any(|a| a == "--hidden") {
+        show_window(&handle);
+    }
+    Ok(())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
+        .setup(setup)
+        .invoke_handler(tauri::generate_handler![
+            capture, state, buffered, set_config, list_items, thumbnail, rename_item, delete_item, export_item, copy_item, reveal, devices, setup_cs2
+        ])
+        .build(tauri::generate_context!())
+        .expect("could not start")
+        .run(|app, e| match e {
+            // Closing the window leaves the recorder running in the tray.
+            RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            RunEvent::Exit => {
+                recorder::finish_recording(app.state::<Arc<App>>().inner());
+            }
+            _ => {}
+        });
+}
