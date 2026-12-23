@@ -57,7 +57,7 @@ nav button small { color: var(--dim); font-variant-numeric: tabular-nums; }
 nav button:hover { background: color-mix(in srgb, var(--control) 50%, transparent); }
 nav button[aria-current] { background: var(--control); font-weight: 600; }
 #nav-end { flex: none; padding: 8px 10px 12px; border-top: 1px solid var(--line); }
-#live { display: flex; align-items: center; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 5px 5px 5px 14px; min-width: 0; }
+#live { flex: none; display: flex; align-items: center; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 5px 5px 5px 14px; min-width: 0; }
 #live > div { margin: 0 8px 0 7px; min-width: 0; max-width: 200px; line-height: 1.25; }
 #live :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #live b { font-size: 13px; }

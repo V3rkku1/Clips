@@ -102,7 +102,7 @@ try {
   $games += $g = Start-Process $val -ArgumentList feed -PassThru
   Start-Sleep 20
   Save-Screen valorant
-  $double = Wait-File 'Double Kill *.mp4' 25
+  $double = Wait-File 'Double Kill 20*.mp4' 25 # date right after: no map left over from CS2
   $g.Kill()
 
   "--- Window"

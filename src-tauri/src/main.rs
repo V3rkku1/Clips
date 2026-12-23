@@ -51,10 +51,16 @@ impl App {
         }
     }
 
+    /// Only CS2 reports a map, and it may still be open behind another game.
+    pub fn current_map(&self) -> Option<String> {
+        let cs2 = self.game.lock().unwrap().as_ref().is_some_and(|g| g.name == "Counter-Strike 2");
+        self.map.lock().unwrap().clone().filter(|_| cs2)
+    }
+
     /// "Clip on Mirage", or "Hades Clip" where the map is unknown.
     pub fn title(&self, what: &str) -> String {
         let game = self.game.lock().unwrap().as_ref().map_or("Desktop".into(), |g| g.name.clone());
-        match self.map.lock().unwrap().as_ref().filter(|_| game == "Counter-Strike 2") {
+        match self.current_map() {
             Some(map) => format!("{what} on {map}"),
             None => format!("{game} {what}"),
         }

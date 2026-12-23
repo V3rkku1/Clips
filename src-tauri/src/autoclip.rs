@@ -110,7 +110,7 @@ fn clipper(app: Arc<App>, rx: mpsc::Receiver<Event>) {
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let p = pending.take().unwrap();
                 let seconds = p.first.elapsed().as_secs_f32() + before;
-                app.emit_saved(&recorder::save_clip(&app, seconds, &title(&p.best, app.map.lock().unwrap().as_deref())));
+                app.emit_saved(&recorder::save_clip(&app, seconds, &title(&p.best, app.current_map().as_deref())));
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
