@@ -75,9 +75,9 @@ mod win {
     use anyhow::Result;
     use std::{
         collections::{BTreeSet, VecDeque},
-        os::windows::process::CommandExt,
+        os::windows::{io::AsRawHandle, process::CommandExt},
         path::PathBuf,
-        process::Command,
+        process::{Child, Command},
         sync::{
             Mutex,
             atomic::{AtomicBool, Ordering},
@@ -85,8 +85,9 @@ mod win {
     };
     use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
     use windows::{
+        Wdk::Graphics::Direct3D::{D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL, D3DKMTSetProcessSchedulingPriorityClass},
         Win32::{
-            Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT},
+            Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT},
             Graphics::{
                 Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
                 Gdi::{ClientToScreen, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow},
@@ -126,6 +127,15 @@ mod win {
             r.ok()?;
             Some(String::from_utf16_lossy(&buf[..len as usize]))
         }
+    }
+
+    /// A game that uses the whole GPU would starve the capture, and the clip stutters.
+    pub fn gpu_priority(c: &Child) {
+        let _ = unsafe { D3DKMTSetProcessSchedulingPriorityClass(HANDLE(c.as_raw_handle()), D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL) };
+    }
+
+    pub fn in_front(game: &Game) -> bool {
+        window_pid(unsafe { GetForegroundWindow() }) == game.pid
     }
 
     fn window_pid(hwnd: HWND) -> u32 {
@@ -352,6 +362,10 @@ mod stub {
     pub fn hide_console(_: &mut Command) {}
     pub fn low_priority(_: &mut Command) {}
     pub fn high_priority(_: &mut Command) {}
+    pub fn gpu_priority(_: &std::process::Child) {}
+    pub fn in_front(_: &Game) -> bool {
+        true
+    }
     pub fn detect(_: &Config, _: Option<&Game>) -> Option<Game> {
         Some(Game { name: "Counter-Strike 2".into(), pid: 1, hwnd: 0 })
     }

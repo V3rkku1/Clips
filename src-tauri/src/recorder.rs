@@ -42,6 +42,13 @@ struct Spec {
     cursor: bool,
 }
 
+impl Spec {
+    /// What decides which encoder works: the GPU, and whether the picture has to be scaled.
+    fn kind(&self) -> (u32, bool) {
+        (self.src.vendor, (self.src.w, self.src.h) != (self.w, self.h))
+    }
+}
+
 #[derive(Serialize, Clone, Default, PartialEq)]
 pub struct Status {
     pub game: Option<String>,
@@ -56,14 +63,17 @@ struct Encoder {
     name: &'static str,
     gpu: bool,
     qsv: bool,
+    /// Takes the picture as the screen has it and converts the colors by a fixed rule.
+    /// The scaler leaves matrix and range to the driver, which can wash colors out.
+    rgb: bool,
     args: &'static [&'static str],
 }
 
-const NVENC: Encoder = Encoder { name: "h264_nvenc", gpu: true, qsv: false, args: &["-preset", "p4", "-rc", "vbr", "-forced-idr", "1"] };
-const AMF: Encoder = Encoder { name: "h264_amf", gpu: true, qsv: false, args: &["-usage", "transcoding", "-quality", "balanced", "-rc", "vbr_peak"] };
-const QSV: Encoder = Encoder { name: "h264_qsv", gpu: true, qsv: true, args: &["-preset", "faster"] };
-const MF: Encoder = Encoder { name: "h264_mf", gpu: true, qsv: false, args: &["-hw_encoding", "1"] };
-const X264: Encoder = Encoder { name: "libx264", gpu: false, qsv: false, args: &["-preset", "ultrafast"] };
+const NVENC: Encoder = Encoder { name: "h264_nvenc", gpu: true, qsv: false, rgb: false, args: &["-preset", "p4", "-rc", "vbr", "-spatial-aq", "1", "-forced-idr", "1"] };
+const AMF: Encoder = Encoder { name: "h264_amf", gpu: true, qsv: false, rgb: false, args: &["-usage", "transcoding", "-quality", "quality", "-rc", "vbr_peak"] };
+const QSV: Encoder = Encoder { name: "h264_qsv", gpu: true, qsv: true, rgb: false, args: &["-preset", "faster"] };
+const MF: Encoder = Encoder { name: "h264_mf", gpu: true, qsv: false, rgb: false, args: &["-hw_encoding", "1"] };
+const X264: Encoder = Encoder { name: "libx264", gpu: false, qsv: false, rgb: false, args: &["-preset", "superfast"] };
 
 /// Set when Direct3D capture does not work at all (no usable GPU): capture through plain Windows calls.
 static NO_D3D: AtomicBool = AtomicBool::new(false);
@@ -72,8 +82,8 @@ static NO_D3D: AtomicBool = AtomicBool::new(false);
 fn encoders(vendor: u32) -> Vec<Encoder> {
     match vendor {
         // The second X264 runs with NO_D3D.
-        0x10de => vec![NVENC, MF, X264, X264],
-        0x1002 => vec![AMF, MF, X264, X264],
+        0x10de => vec![Encoder { rgb: true, ..NVENC }, NVENC, MF, X264, X264],
+        0x1002 => vec![Encoder { rgb: true, ..AMF }, AMF, MF, X264, X264],
         0x8086 => vec![QSV, MF, X264, X264],
         _ => vec![MF, X264, X264],
     }
@@ -138,7 +148,9 @@ pub fn ffmpeg() -> Command {
 }
 
 fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64) -> Command {
-    let scale = if enc.gpu {
+    let scale = if enc.rgb && !s.kind().1 {
+        "setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709".into()
+    } else if enc.gpu {
         format!(
             // D3D11's default YCbCr matrix is BT.601; untagged frames would claim to be RGB.
             "scale_d3d11=width={}:height={}:format=nv12,setsar=1,setparams=range=tv:colorspace=smpte170m:color_primaries=bt709:color_trc=bt709{}",
@@ -198,6 +210,7 @@ impl Session {
             .stderr(Stdio::piped())
             .spawn()
             .context("ffmpeg did not start")?;
+        sys::gpu_priority(&child);
         audio::start(app.clone(), child.stdin.take().unwrap(), t0);
 
         let stderr = Arc::new(Mutex::new(String::new()));
@@ -267,7 +280,7 @@ pub fn supervise(app: Arc<App>) {
                 failures += 1;
                 let list = encoders(s.spec.src.vendor);
                 let why = s.stderr.lock().unwrap().clone();
-                if proven == Some(s.spec.src.vendor) {
+                if proven == Some(s.spec.kind()) {
                     // This encoder has worked before, so the screen is the problem (locked, asleep,
                     // switching modes). Falling back to the CPU would only make it permanent.
                     retry_at = Instant::now() + Duration::from_secs(3);
@@ -288,9 +301,9 @@ pub fn supervise(app: Arc<App>) {
         if session.as_ref().map(|s| &s.spec) != wanted.as_ref() {
             session.take().into_iter().for_each(Session::stop);
             if let Some(w) = &wanted
-                && proven.is_some_and(|v| v != w.src.vendor)
+                && proven.is_some_and(|k| k != w.kind())
             {
-                (proven, encoder) = (None, 0); // moved to a monitor on another GPU
+                (proven, encoder) = (None, 0); // another GPU, or scaling started or stopped
             }
             if let Some(w) = wanted
                 && Instant::now() >= retry_at
@@ -322,7 +335,7 @@ pub fn supervise(app: Arc<App>) {
         let live = session.as_ref().filter(|s| s.got_data.load(Ordering::Relaxed));
         if let Some(s) = live {
             error = None;
-            proven = Some(s.spec.src.vendor);
+            proven = Some(s.spec.kind());
         }
         let enc = live.map(|s| encoders(s.spec.src.vendor).swap_remove(encoder)).map(|e| (e.name, e.gpu));
         app.set_status(|s| {

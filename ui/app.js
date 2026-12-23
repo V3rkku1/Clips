@@ -430,7 +430,7 @@ function estimate() {
   const out = $('estimate');
   if (!out) return;
   // Same formula as Config::bitrate.
-  const rate = config.height ** 2 * 16 / 9 * 60 * (config.fps / 60) ** .7 * [.06, .12, .2][config.quality];
+  const rate = config.height ** 2 * 16 / 9 * 60 * (config.fps / 60) ** .7 * [.08, .16, .25][config.quality];
   const seconds = Math.max(config.seconds, config.hotkeys.long ? config.longSeconds : 0, config.cs2On || config.valorantOn || config.lolOn ? config.before + config.after + 30 : 0);
   const size = rate / 8 * seconds;
   out.textContent = `A ${span(config.seconds)} clip is about ${bytes(rate / 8 * config.seconds)}. The buffer uses about ${bytes(size)} of ${size > 2 ** 30 ? 'disk space' : 'memory'}.`;

@@ -127,7 +127,7 @@ impl Config {
         let pixels = (self.height * self.height * 16 / 9) as f64;
         // Motion between frames shrinks as fps rises, so bitrate grows slower than linearly.
         let fps = 60.0 * (self.fps as f64 / 60.0).powf(0.7);
-        (pixels * fps * [0.06, 0.12, 0.2][self.quality as usize]) as u64
+        (pixels * fps * [0.08, 0.16, 0.25][self.quality as usize]) as u64
     }
 }
 

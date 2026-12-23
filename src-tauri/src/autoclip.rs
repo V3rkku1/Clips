@@ -358,6 +358,7 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     let mut out = child.stdout.take().unwrap();
     let mut frame = vec![0; (w * h * 3) as usize];
     let mut feed = Feed::default();
+    let mut round = Round::default();
     let mut frames = 0u32;
     let result = loop {
         if let Err(e) = out.read_exact(&mut frame) {
@@ -371,15 +372,23 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
         if frames % 20 == 0 && sys::source(game.as_ref()).is_some_and(|s| s != screen) {
             break Ok(());
         }
-        let mut events = feed.update(&killfeed::own_rows(&frame, w as usize), Instant::now());
-        events.iter().for_each(|e| app.mark(e));
-        let cfg = app.cfg.read().unwrap().clone();
-        events.retain(|e| cfg.valorant.contains(*e));
-        // Asked only when there is something to clip. No answer means clip: better one too many.
-        if !events.is_empty() && !cfg.arcade && valorant_queue().is_ok_and(|q| valorant_arcade(&q)) {
+        // Behind another window this would read a stream or a video, not the game.
+        if !game.as_ref().is_some_and(sys::in_front) {
             continue;
         }
-        events.into_iter().try_for_each(|id| tx.send(Event { id, weapon: None }))?;
+        for kill in feed.update(&killfeed::own_rows(&frame, w as usize), Instant::now()) {
+            // No answer means clip: better one too many.
+            let live = valorant_match().unwrap_or_default();
+            let cfg = app.cfg.read().unwrap().clone();
+            if live.menus {
+                continue;
+            }
+            let events = round.event(kill, live.score, Instant::now());
+            events.iter().for_each(|e| app.mark(e));
+            if cfg.arcade || !live.arcade {
+                events.into_iter().filter(|e| cfg.valorant.contains(*e)).try_for_each(|id| tx.send(Event { id, weapon: None }))?;
+            }
+        }
     };
     let _ = child.kill();
     let _ = child.wait();
@@ -458,28 +467,41 @@ fn lol_events(last: &mut Option<u64>, me: &str, v: &Value) -> Vec<&'static str> 
 
 // ---------- VALORANT modes ----------
 
-/// The queue being played, from the Riot Client's local interface (on this PC, read only).
-fn valorant_queue() -> Result<String> {
+/// What the Riot Client knows about the match.
+#[derive(Default, Debug, PartialEq)]
+struct Match {
+    arcade: bool,
+    menus: bool,
+    /// Rounds won by each team, so it changes exactly once a round.
+    score: Option<(u64, u64)>,
+}
+
+/// From the Riot Client's local interface (on this PC, read only).
+fn valorant_match() -> Result<Match> {
     let lock = std::env::var("LOCALAPPDATA")? + r"\Riot Games\Riot Client\Config\lockfile";
     let lock = std::fs::read_to_string(lock)?;
     let [_, _, port, password, ..] = lock.trim().split(':').collect::<Vec<_>>()[..] else { bail!("unknown lockfile") };
     let port: u16 = port.parse()?;
     let get = |path: &str| riot_get(port, path, Some(password));
     let me = get("/chat/v1/session")?["puuid"].as_str().context("not signed in")?.to_string();
-    queue_of(&get("/chat/v4/presences")?, &me).context("no queue in presence")
+    match_of(&get("/chat/v4/presences")?, &me).context("no match in presence")
 }
 
 /// The list holds friends too; the details are base64 JSON whose layout moves between patches.
-fn queue_of(presences: &Value, me: &str) -> Option<String> {
-    fn find(v: &Value) -> Option<&str> {
-        match v {
-            Value::Object(o) => o.get("queueId").and_then(Value::as_str).or_else(|| o.values().find_map(find)),
-            _ => None,
-        }
+fn match_of(presences: &Value, me: &str) -> Option<Match> {
+    fn find<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+        let o = v.as_object()?;
+        o.get(key).or_else(|| o.values().find_map(|v| find(v, key)))
     }
     let mine = presences["presences"].as_array()?.iter().find(|p| p["puuid"] == me && p["product"] == "valorant")?;
     let private: Value = serde_json::from_slice(&base64(mine["private"].as_str()?)?).ok()?;
-    find(&private).map(str::to_string)
+    let text = |key| find(&private, key).and_then(Value::as_str).unwrap_or("");
+    let score = |key| find(&private, key).and_then(Value::as_u64);
+    Some(Match {
+        arcade: valorant_arcade(text("queueId")) || text("provisioningFlow") == "ShootingRange",
+        menus: text("sessionLoopState") == "MENUS",
+        score: score("partyOwnerMatchScoreAllyTeam").zip(score("partyOwnerMatchScoreEnemyTeam")),
+    })
 }
 
 fn base64(s: &str) -> Option<Vec<u8>> {
@@ -501,57 +523,86 @@ fn valorant_arcade(queue: &str) -> bool {
     !(["", "competitive", "unrated", "swiftplay", "newmap", "custom"].contains(&queue) || queue.starts_with("premier"))
 }
 
-/// Buying alone takes 30 s, so kills closer together than this are from one round.
-const ROUND_GAP: Duration = Duration::from_secs(35);
+/// Buying alone takes 30 s, so events closer together than this are from one round.
+const SAME_ROUND: Duration = Duration::from_secs(35);
+/// Without a score: rounds rarely have the next kill this late, new ones rarely this early.
+const ROUND_GAP: Duration = Duration::from_secs(45);
+/// Longest a round can last, with the spike planted at the last second.
+const ROUND_MAX: Duration = Duration::from_secs(150);
+
+/// Counts the kills of one round.
+#[derive(Default)]
+struct Round {
+    kills: u64,
+    dead: bool,
+    score: Option<(u64, u64)>,
+    last: Option<Instant>,
+}
+
+impl Round {
+    fn event(&mut self, kill: bool, score: Option<(u64, u64)>, now: Instant) -> Vec<&'static str> {
+        let fresh = self.last.is_none_or(|last| {
+            let gap = now - last;
+            let changed = match (self.score, score) {
+                (Some(a), Some(b)) => a != b,
+                _ => gap > ROUND_GAP,
+            };
+            gap > ROUND_MAX || gap > SAME_ROUND && changed
+        });
+        if fresh {
+            *self = Round { score, ..Default::default() };
+        }
+        self.last = Some(now);
+        if !kill {
+            self.dead = true;
+            return vec!["death"];
+        }
+        // shortcut: while dead the feed may belong to the teammate being watched, so kills after a revive are lost.
+        if self.dead {
+            return vec![];
+        }
+        self.kills += 1;
+        ["kill"].into_iter().chain(multi(self.kills - 1, self.kills)).collect()
+    }
+}
 
 struct Entry {
     row: Row,
+    first: Instant,
     seen: Instant,
     times: u32,
 }
 
-/// Turns rows that stay on screen for seconds into events that happen once.
+/// Turns rows that stay on screen for seconds into kills (true) and deaths (false) that happen once.
 #[derive(Default)]
-struct Feed {
-    entries: Vec<Entry>,
-    streak: u64,
-    last_kill: Option<Instant>,
-}
+struct Feed(Vec<Entry>);
 
 impl Feed {
-    fn update(&mut self, rows: &[Row], now: Instant) -> Vec<&'static str> {
-        self.entries.retain(|e| now - e.seen < Duration::from_secs(2));
+    fn update(&mut self, rows: &[Row], now: Instant) -> Vec<bool> {
+        // A flash or an open menu can hide a row for most of its life.
+        self.0.retain(|e| now - e.seen < Duration::from_secs(2) || now - e.first < Duration::from_secs(6));
         let mut out = Vec::new();
         for row in rows {
             // Each entry stands for one row: two victims with names of equal width are two kills.
             // Rows only ever move up.
-            let known = |e: &&mut Entry| e.seen != now && e.row.kill == row.kill && e.row.split.abs_diff(row.split) <= 3 && row.top <= e.row.top + 4;
-            let entry = match self.entries.iter_mut().find(known) {
-                Some(e) => e,
+            let same = |e: &Entry| e.seen != now && e.row.kill == row.kill && e.row.split.abs_diff(row.split) <= 3 && row.top <= e.row.top + 4;
+            // Scenery showing through can shift the measured split of a row that stays put.
+            let shifted = |e: &Entry| e.seen != now && e.row.kill == row.kill && e.row.top.abs_diff(row.top) <= 2 && now - e.seen < Duration::from_millis(600);
+            let known = self.0.iter().position(same).or_else(|| self.0.iter().position(shifted));
+            let entry = match known {
+                Some(i) => &mut self.0[i],
                 None => {
-                    self.entries.push(Entry { row: *row, seen: now, times: 0 });
-                    self.entries.last_mut().unwrap()
+                    self.0.push(Entry { row: *row, first: now, seen: now, times: 0 });
+                    self.0.last_mut().unwrap()
                 }
             };
             entry.row = *row;
             entry.seen = now;
             entry.times += 1;
-            // Seen twice in the same place: not a row sliding in, not scenery passing by.
-            if entry.times != 2 {
-                continue;
+            // Three sightings: not a row sliding in, not scenery passing by.
+            if entry.times == 3 {
+                out.push(row.kill);
             }
-            if !row.kill {
-                out.push("death");
-                self.streak = 0;
-                continue;
-            }
-            if self.last_kill.is_none_or(|t| now - t > ROUND_GAP) {
-                self.streak = 0;
-            }
-            self.last_kill = Some(now);
-            self.streak += 1;
-            out.push("kill");
-            out.extend(multi(self.streak - 1, self.streak));
         }
         out
     }
@@ -645,9 +696,13 @@ mod tests {
             {"puuid": "friend", "product": "valorant", "private": "eyJxdWV1ZUlkIjoiY29tcGV0aXRpdmUifQ=="},
             {"puuid": "me", "product": "league_of_legends", "private": ""},
             {"puuid": "me", "product": "valorant", "private": "eyJtYXRjaFByZXNlbmNlRGF0YSI6eyJxdWV1ZUlkIjoiaHVybSJ9fQ=="}]});
-        assert_eq!(queue_of(&p, "me").unwrap(), "hurm");
-        assert_eq!(queue_of(&p, "friend").unwrap(), "competitive");
-        assert_eq!(queue_of(&p, "nobody"), None);
+        assert_eq!(match_of(&p, "me").unwrap(), Match { arcade: true, ..Default::default() });
+        assert_eq!(match_of(&p, "friend").unwrap(), Match::default());
+        assert_eq!(match_of(&p, "nobody"), None);
+        // {"matchPresenceData":{"sessionLoopState":"INGAME","queueId":"competitive"},"partyPresenceData":{"partyOwnerMatchScoreAllyTeam":4,"partyOwnerMatchScoreEnemyTeam":7}}
+        let private = "eyJtYXRjaFByZXNlbmNlRGF0YSI6eyJzZXNzaW9uTG9vcFN0YXRlIjoiSU5HQU1FIiwicXVldWVJZCI6ImNvbXBldGl0aXZlIn0sInBhcnR5UHJlc2VuY2VEYXRhIjp7InBhcnR5T3duZXJNYXRjaFNjb3JlQWxseVRlYW0iOjQsInBhcnR5T3duZXJNYXRjaFNjb3JlRW5lbXlUZWFtIjo3fX0=";
+        let p = json!({"presences": [{"puuid": "me", "product": "valorant", "private": private}]});
+        assert_eq!(match_of(&p, "me").unwrap(), Match { score: Some((4, 7)), ..Default::default() });
     }
 
     #[test]
@@ -669,21 +724,42 @@ mod tests {
             let rows: Vec<_> = rows.iter().map(|&(kill, split, top)| Row { kill, split, top }).collect();
             f.update(&rows, t + Duration::from_millis(ms))
         };
-        assert!(look(0, &[(true, 350, 28)]).is_empty(), "once is not enough");
-        assert_eq!(look(250, &[(true, 351, 28)]), ["kill"]);
-        assert!(look(500, &[(true, 350, 28)]).is_empty());
-        assert!(look(1000, &[]).is_empty(), "hidden by a flash");
-        assert!(look(1500, &[(true, 350, 28)]).is_empty());
+        assert!(look(0, &[(true, 350, 28)]).is_empty());
+        assert!(look(250, &[(true, 351, 28)]).is_empty(), "twice is not enough");
+        assert_eq!(look(500, &[(true, 350, 28)]), [true]);
+        for ms in [750, 1000, 1250] {
+            assert!(look(ms, &[(true, 338, 28)]).is_empty(), "same row, split measured wrong");
+        }
+        assert!(look(4500, &[(true, 338, 28)]).is_empty(), "back after a long flash");
         // Second victim, name just as wide.
-        assert!(look(1750, &[(true, 350, 28), (true, 350, 54)]).is_empty());
-        assert_eq!(look(2000, &[(true, 350, 28), (true, 350, 54)]), ["kill", "double"]);
-        assert!(look(2250, &[(true, 350, 28)]).is_empty(), "the first row left, the second moved up");
+        assert!(look(4750, &[(true, 338, 28), (true, 338, 54)]).is_empty());
+        assert!(look(5000, &[(true, 338, 28), (true, 338, 54)]).is_empty());
+        assert_eq!(look(5250, &[(true, 338, 28), (true, 338, 54)]), [true]);
+        assert!(look(5500, &[(true, 338, 28)]).is_empty(), "the first row left, the second moved up");
         look(20_000, &[(false, 300, 28)]);
-        assert_eq!(look(20_250, &[(false, 300, 28)]), ["death"]);
-        look(60_000, &[(true, 340, 28)]);
-        assert_eq!(look(60_250, &[(true, 340, 28)]), ["kill"], "next round");
-        look(85_000, &[(true, 360, 28)]);
-        assert_eq!(look(85_250, &[(true, 360, 28)]), ["kill", "double"], "slow round");
+        look(20_250, &[(false, 300, 28)]);
+        assert_eq!(look(20_500, &[(false, 300, 28)]), [false]);
+    }
+
+    #[test]
+    fn valorant_rounds() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        let mut r = Round::default();
+        for (s, best) in [(0, "kill"), (3, "double"), (6, "triple")] {
+            assert_eq!(*r.event(true, Some((2, 1)), at(s)).last().unwrap(), best);
+        }
+        assert_eq!(r.event(true, Some((2, 1)), at(90)), ["kill", "quad"], "last kill of a long round");
+        assert_eq!(r.event(true, Some((3, 1)), at(92)), ["kill", "ace"], "the score may already count the win");
+        assert_eq!(r.event(true, Some((3, 1)), at(135)), ["kill"], "next round");
+        assert_eq!(r.event(false, Some((3, 1)), at(140)), ["death"]);
+        assert!(r.event(true, Some((3, 1)), at(180)).is_empty(), "a teammate's kill, watched while dead");
+        assert_eq!(r.event(true, Some((3, 2)), at(230)), ["kill"], "alive again");
+        // Without the Riot Client only time can tell.
+        let mut r = Round::default();
+        r.event(true, None, at(0));
+        assert_eq!(r.event(true, None, at(40)), ["kill", "double"]);
+        assert_eq!(r.event(true, None, at(90)), ["kill"]);
     }
 
     #[test]
