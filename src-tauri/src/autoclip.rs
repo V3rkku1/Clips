@@ -384,6 +384,7 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
         if !game.as_ref().is_some_and(sys::in_front) {
             continue;
         }
+        round.look(killfeed::watching(&frame.rgb, frame.width));
         for (kill, at) in feed.update(&killfeed::own_rows(&frame.rgb, frame.width), Instant::now()) {
             // No answer means clip: better one too many.
             let live = valorant_match().unwrap_or_default();
@@ -551,11 +552,19 @@ const ROUND_MAX: Duration = Duration::from_secs(150);
 struct Round {
     kills: u64,
     dead: bool,
+    /// Seen a teammate's view since dying, and for how many pictures it has been gone.
+    watched: bool,
+    gone: u32,
     score: Option<(u64, u64)>,
     last: Option<Instant>,
 }
 
 impl Round {
+    fn look(&mut self, watching: bool) {
+        self.watched |= watching;
+        self.gone = if watching { 0 } else { self.gone + 1 };
+    }
+
     fn event(&mut self, kill: bool, score: Option<(u64, u64)>, now: Instant) -> Vec<&'static str> {
         let fresh = self.last.is_none_or(|last| {
             let gap = now - last;
@@ -570,10 +579,12 @@ impl Round {
         }
         self.last = Some(now);
         if !kill {
-            self.dead = true;
+            (self.dead, self.watched) = (true, false);
             return vec!["death"];
         }
-        // shortcut: while dead the feed may belong to the teammate being watched, so kills after a revive are lost.
+        // While dead the feed may belong to the teammate being watched. Their view gone for 3 s means revived.
+        // shortcut: a revive before any teammate was shown goes unseen, read the player's own HUD if that matters.
+        self.dead &= !(self.watched && self.gone >= 12);
         if self.dead {
             return vec![];
         }
@@ -804,6 +815,15 @@ mod tests {
         assert_eq!(r.event(false, Some((3, 1)), at(140)), ["death"]);
         assert!(r.event(true, Some((3, 1)), at(180)).is_empty(), "a teammate's kill, watched while dead");
         assert_eq!(r.event(true, Some((3, 2)), at(230)), ["kill"], "alive again");
+        // Revived: dead, watching a teammate, then not any more.
+        r.event(false, Some((3, 2)), at(235));
+        (0..20).for_each(|_| r.look(false));
+        assert!(r.event(true, Some((3, 2)), at(240)).is_empty(), "nobody watched yet, so not revived");
+        r.look(true);
+        (0..11).for_each(|_| r.look(false));
+        assert!(r.event(true, Some((3, 2)), at(244)).is_empty(), "hidden for a moment");
+        r.look(false);
+        assert_eq!(r.event(true, Some((3, 2)), at(245)), ["kill", "double"]);
         // Without the Riot Client only time can tell.
         let mut r = Round::default();
         r.event(true, None, at(0));

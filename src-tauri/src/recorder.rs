@@ -209,8 +209,9 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64, fe
     let mut extra = String::new();
     if feed.is_some() {
         let ([x, y, w, h], width) = killfeed::area(s.src.w, s.src.h);
+        let [sy, sh] = killfeed::strip(s.src.h);
         screen += ",split[feed0][main];[main]null";
-        extra += &format!(";[feed0]fps=4,{}crop={w}:{h}:{x}:{y},scale={width}:{}:flags=lanczos,format=rgb24[feed]", download(), killfeed::HEIGHT);
+        extra += &format!(";[feed0]fps=4,{}split[a][b];[a]crop={w}:{h}:{x}:{y},scale={width}:{}:flags=lanczos[a];[b]crop={w}:{sh}:0:{sy},scale={width}:{}:flags=lanczos[b];[a][b]vstack,format=rgb24[feed]", download(), killfeed::HEIGHT, killfeed::PICTURE - killfeed::HEIGHT);
     }
     // The mix is the first track, because that is the one players and web sites use.
     let sounds = 1 + s.tracks.len();
@@ -258,7 +259,7 @@ fn receive_feed(app: Arc<App>, spec: &Spec) -> Result<u16> {
     // shortcut: a capture that dies before it connects leaves this thread waiting, make it time out if that ever adds up.
     thread::spawn(move || {
         let Ok((mut from, _)) = listener.accept() else { return };
-        let mut rgb = vec![0; width * killfeed::HEIGHT * 3];
+        let mut rgb = vec![0; width * killfeed::PICTURE * 3];
         while from.read_exact(&mut rgb).is_ok() {
             *app.feed.lock().unwrap() = Some(Picture { width, rgb: rgb.clone() });
         }
@@ -590,7 +591,7 @@ mod tests {
             let feed = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = feed.local_addr().unwrap().port();
             let picture = thread::spawn(move || {
-                let mut rgb = vec![0; killfeed::area(source.w, source.h).1 as usize * killfeed::HEIGHT * 3];
+                let mut rgb = vec![0; killfeed::area(source.w, source.h).1 as usize * killfeed::PICTURE * 3];
                 let mut from = feed.accept().unwrap().0;
                 // Read to the end like the app does: ffmpeg stops when nobody listens.
                 (0..).take_while(|_| from.read_exact(&mut rgb).is_ok()).count()

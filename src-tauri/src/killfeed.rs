@@ -7,6 +7,14 @@ use crate::recorder::even;
 /// Height of the part of the screen to look at, 35% of 720.
 pub const HEIGHT: usize = 252;
 const ROW: usize = 22;
+/// Under the feed, each picture has a strip from the lower left: the "switch player" line shown while watching a teammate.
+const STRIP: usize = 30;
+pub const PICTURE: usize = HEIGHT + STRIP;
+
+/// Top and height of that strip in a game `h` high.
+pub fn strip(h: u32) -> [u32; 2] {
+    [even(h as f64 * 562.0 / 720.0), even(h as f64 * STRIP as f64 / 720.0)]
+}
 
 /// The part of a `w` x `h` game that holds the feed as x, y, width, height, and how wide to scale it for `own_rows`.
 pub fn area(w: u32, h: u32) -> ([u32; 4], u32) {
@@ -41,7 +49,46 @@ impl Counts {
     }
 }
 
-/// `rgb` is the upper right corner of the game, `w` x `HEIGHT`.
+/// The mouse between two arrows in front of "switch player", the same in every language. Average of real frames, 0 dark to 9 bright.
+const MOUSE: [&[u8; 30]; 17] = [
+    b"111011111113532331111111011111",
+    b"011111111136742453100111001111",
+    b"011111111157621454210101111111",
+    b"111121111267523345410121111111",
+    b"001331111257434345410143101111",
+    b"013421111257424345310125411111",
+    b"134211111257522355310102431110",
+    b"253001111157732454211110352011",
+    b"134311111126742452210102531111",
+    b"113521111233431223520135310111",
+    b"111341111276433347710143111111",
+    b"111121111279888888510111111111",
+    b"111111111158999998301111111111",
+    b"111111111125888874101111111111",
+    b"111111111112456531111111111111",
+    b"111111111111111111111111111111",
+    b"111111111111111111111111111111",
+];
+
+/// Whether a teammate is being watched, so the player is dead. Real panels match by 0.83 and more, all else by 0.56 at most.
+pub fn watching(rgb: &[u8], w: usize) -> bool {
+    // Takes out brightness and contrast, so that only the shape counts.
+    let shape = |v: Vec<f32>| {
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        let size = v.iter().map(|x| (x - mean).powi(2)).sum::<f32>().sqrt() + 20.0;
+        v.into_iter().map(|x| (x - mean) / size).collect::<Vec<_>>()
+    };
+    let mouse = shape(MOUSE.iter().flat_map(|l| l.iter().map(|c| (c - b'0') as f32 * 25.0)).collect());
+    (HEIGHT..=PICTURE - MOUSE.len()).any(|y| {
+        (74..=86).any(|x| {
+            // White is the only color whose weakest part is strong, so a bright green wall does not hide it.
+            let white = |x, y| rgb[(y * w + x) * 3..][..3].iter().copied().min().unwrap() as f32;
+            shape((y..y + MOUSE.len()).flat_map(|y| (x..x + 30).map(move |x| white(x, y))).collect()).iter().zip(&mouse).map(|(a, b)| a * b).sum::<f32>() > 0.75
+        })
+    })
+}
+
+/// `rgb` is the upper right corner of the game, `w` x `HEIGHT`, whatever comes after it is ignored.
 pub fn own_rows(rgb: &[u8], w: usize) -> Vec<Row> {
     let yellow = Counts::new(rgb, w, |r, g, b| r > 150 && g > 165 && g >= r - 8 && g - r < 75 && r.min(g) - b > 45);
     let teal = Counts::new(rgb, w, |r, g, b| g > 110 && g - r > 45 && g - b > 8 && b - r > 10);
@@ -161,14 +208,34 @@ mod tests {
         assert!(own_rows(&img, W).is_empty());
     }
 
-    /// Checks every picture in a folder: CLIPS_FRAMES=<folder of raw 461x252 rgb files> cargo test real_frames -- --nocapture
+    #[test]
+    fn sees_who_is_watched() {
+        let mut img = [90u8, 120, 80].repeat(W * PICTURE);
+        assert!(!watching(&img, W));
+        for (y, line) in MOUSE.iter().enumerate() {
+            for (x, c) in line.iter().enumerate().filter(|c| *c.1 > b'4') {
+                fill(&mut img, 82 + x, HEIGHT + 7 + y, 1, 1, [120 + (c - b'0') * 15; 3]);
+            }
+        }
+        assert!(watching(&img, W));
+        img.truncate(W * HEIGHT * 3);
+        img.extend([90u8, 120, 80].repeat(W * STRIP));
+        fill(&mut img, 85, HEIGHT + 5, 9, 15, [255; 3]);
+        assert!(!watching(&img, W), "some bright thing");
+    }
+
+    /// Checks every picture in a folder: CLIPS_FRAMES=<folder of raw rgb files, 462 wide> cargo test real_frames -- --nocapture
     #[test]
     fn real_frames() {
         let Ok(dir) = std::env::var("CLIPS_FRAMES") else { return };
         let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
         files.sort();
         for f in files {
-            for r in own_rows(&std::fs::read(&f).unwrap(), 461) {
+            let rgb = std::fs::read(&f).unwrap();
+            if rgb.len() == W * PICTURE * 3 && watching(&rgb, W) {
+                println!("{} watching", f.file_stem().unwrap().display());
+            }
+            for r in own_rows(&rgb, W) {
                 println!("{} {} {} {}", f.file_stem().unwrap().display(), r.kill, r.split, r.top);
             }
         }

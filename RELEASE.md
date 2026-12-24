@@ -8,6 +8,9 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.5.3**
+- VALORANT: kills after a revive count again. Clips sees that you no longer watch a teammate. Not yet for a revive so quick that no teammate was shown
+
 **New in 0.5.2**
 - Fixed: a 3K clip could miss the first kills. Clips now start before the first kill of the streak, up to a minute back
 - One clip per streak: a 3K replaces the 2K it contains, which goes to the Recycle Bin. Favorites stay
