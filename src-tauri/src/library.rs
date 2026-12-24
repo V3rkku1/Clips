@@ -142,7 +142,10 @@ pub fn restore(root: &Path, paths: &[PathBuf]) -> Result<()> {
         if !path.starts_with(root) || path.components().any(|c| c == std::path::Component::ParentDir) {
             bail!("Not a file in your library");
         }
-        let at = bin.iter().position(|i| i.original_path() == *path).context("It is no longer in the Recycle Bin")?;
+        // One folder can be spelled in several ways, "RUNNER~1" for one.
+        let folder = path.parent().and_then(|p| p.canonicalize().ok());
+        let same = |i: &trash::TrashItem| Some(&*i.name) == path.file_name() && i.original_parent.canonicalize().ok() == folder;
+        let at = bin.iter().position(|i| folder.is_some() && same(i)).context("It is no longer in the Recycle Bin")?;
         back.push(bin.remove(at));
     }
     Ok(trash::os_limited::restore_all(back)?)
