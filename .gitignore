@@ -1,3 +1,4 @@
 target/
 src-tauri/bin/
 src-tauri/gen/
+node_modules/

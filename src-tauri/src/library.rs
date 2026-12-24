@@ -646,6 +646,13 @@ mod tests {
             assert!(!new.exists() && spare.metadata().unwrap().modified().unwrap() == time);
             assert_eq!(spare.metadata().unwrap().len(), a.metadata().unwrap().len());
         }
+        // Another video under the same name: its length must not come from the last look.
+        let length = |dir: &Path| list(dir).into_iter().find(|i| i.path == spare).and_then(|i| i.seconds).unwrap();
+        fs::copy(&small, &spare).unwrap();
+        assert_eq!((length(&dir), length(&dir)), (duration(&small).unwrap(), duration(&small).unwrap()));
+        fs::copy(&a, &spare).unwrap();
+        assert_eq!(length(&dir), duration(&a).unwrap());
+        assert_ne!(duration(&a), duration(&small));
         fs::remove_file(&spare).unwrap();
         fs::remove_dir_all(dir.join("Game/GIFs")).unwrap();
         fs::remove_dir_all(dir.join("Game/Screenshots")).unwrap();

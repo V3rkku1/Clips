@@ -22,17 +22,17 @@ const setIcon = (button, name) => button.querySelector('use').setAttribute('href
 let version, config, status, items = [], shown = '', page, game = '', current = null, filter = '', sort = 'time', days = 0, picked = null;
 
 let toastTimer;
-/** undo: what the button in the message does. */
-function toast(text, undo) {
+/** act: what the button in the message does. */
+function toast(text, act, name = 'Undo') {
   const [message, button] = $('toast').children;
   message.textContent = text;
-  button.textContent = 'Undo';
-  button.hidden = !undo;
-  button.onclick = () => { $('toast').hidePopover(); undo(); };
+  button.textContent = name;
+  button.hidden = !act;
+  button.onclick = () => { $('toast').hidePopover(); act(); };
   $('toast').hidePopover();
   $('toast').showPopover(); // re-showing keeps it above an open dialog
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').hidePopover(), undo ? 8000 : 3500);
+  toastTimer = setTimeout(() => $('toast').hidePopover(), act ? 8000 : 3500);
 }
 const call = async (...a) => {
   try { return await invoke(...a); } catch (e) { toast(String(e)); throw e; }
@@ -110,9 +110,25 @@ function go(p, inGame = '') {
   $('view').scrollTop = 0;
   renderNav();
   p === SETTINGS ? renderSettings() : renderLibrary();
+  if (!calm.matches) $('view').animate({ opacity: [0, 1], translate: ['0 8px', '0 0'] }, { duration: 220, easing: 'ease-out' });
   renderPicked();
 }
 $('settings').onclick = () => go(page === SETTINGS ? PAGES[0] : SETTINGS);
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+/** The window takes its light from the open clip, or else the first one on the page. */
+let lit;
+const glow = () => { const from = thumbs.get($('viewer').open ? current.path : lit); $('glow').style.backgroundImage = from ? `url("${from}")` : ''; };
+
+/** The picture of a clip grows into the player, and shrinks back into its card. */
+const pictureOf = path => document.querySelector(`.cell[data-path="${CSS.escape(path)}"] .thumb`);
+function morph(path, change) {
+  if (!document.startViewTransition || calm.matches) return change();
+  const name = on => { const t = !$('viewer').open && pictureOf(path); if (t) t.style.viewTransitionName = on; };
+  name('clip');
+  const done = document.startViewTransition(() => { name(''); change(); name('clip'); });
+  done.finished.finally(() => name(''));
+}
 
 // Thumbnails are made by ffmpeg on first sight, two at a time so scrolling never floods the CPU.
 const queue = [], thumbs = new Map();
@@ -123,7 +139,7 @@ function pump() {
     if (!img.isConnected) continue;
     busy++;
     invoke('thumbnail', { path: img.dataset.path })
-      .then(p => { img.onload = () => img.classList.add('ready'); img.src = convertFileSrc(p); thumbs.set(img.dataset.path, img.src); }, () => {})
+      .then(p => { img.onload = () => img.classList.add('ready'); img.src = convertFileSrc(p); thumbs.set(img.dataset.path, img.src); glow(); }, () => {})
       .finally(() => { busy--; pump(); });
   }
 }
@@ -157,6 +173,7 @@ function preview(button, thumb, i) {
     wait = null;
     const v = thumb.querySelector('video');
     if (v) { v.removeAttribute('src'); v.load(); v.remove(); } // frees the decoder and the file
+    thumb.querySelector('.line')?.remove();
   };
   button.onmouseenter = () => {
     wait = setTimeout(async () => {
@@ -166,7 +183,10 @@ function preview(button, thumb, i) {
       const first = Math.max(0, ...(d?.moments ?? []).filter(m => m[1] !== 'death').map(m => m[0]).filter(ago => ago <= i.seconds));
       const v = el('video', { src: convertFileSrc(i.path), muted: true, loop: true, autoplay: true });
       if (first) v.currentTime = Math.max(i.seconds - first - 2, 0);
-      thumb.append(v);
+      const at = s => `${Math.min(Math.max(s / i.seconds, 0), 1) * 100}%`, line = el('span', { className: 'line' }, el('i'));
+      for (const [ago, id] of d?.moments ?? []) if (id !== 'death') line.append(el('u', { style: `left:${at(i.seconds - ago)}` }));
+      v.ontimeupdate = () => { line.firstChild.style.width = at(v.currentTime); };
+      thumb.append(v, line);
     }, 350);
   };
   button.onmouseleave = stop;
@@ -176,7 +196,7 @@ function preview(button, thumb, i) {
 function card(i) {
   const t = tag(i), order = picked?.indexOf(i.path);
   const thumb = el('div', { className: 'thumb' }, picture(i), isImage(i) ? null : el('span', { className: 'long', textContent: time(i.seconds) }));
-  const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey ? pick(i) : openViewer(i) }, thumb,
+  const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey ? pick(i) : morph(i.path, () => openViewer(i)) }, thumb,
     t && el('span', { className: 'tag', textContent: t }),
     isNew(i) ? el('span', { className: 'new', textContent: 'New' }) : null,
     el('span', { className: 'about' }, el('b', { textContent: label(i) }),
@@ -186,10 +206,12 @@ function card(i) {
   else if (isFavorite(i)) b.append(icon('star'));
   preview(b, thumb, i);
   const actions = el('button', { className: 'icon more', ariaLabel: `Actions for ${label(i)}`, onclick: e => openMenu(e, i) }, icon('more'));
-  return el('div', { className: 'cell', draggable: true, oncontextmenu: e => openMenu(e, i),
+  const cell = el('div', { className: 'cell', draggable: true, oncontextmenu: e => openMenu(e, i),
     // Into any other program, as files. All selected ones when it is one of them.
     ondragstart: e => { e.preventDefault(); call('drag_items', { paths: picked?.includes(i.path) ? picked : [i.path] }); },
     onkeydown: async e => { if (e.key === 'Delete' && !picked) { await remove(i); refresh(); } } }, b, actions);
+  cell.dataset.path = i.path;
+  return cell;
 }
 
 function visible() {
@@ -225,7 +247,7 @@ function bar(found) {
   const here = items.filter(i => page.test(i) && (!game || i.game === game));
   const tags = RANK.filter(t => here.some(i => tag(i) === t));
   const own = [...new Set(here.flatMap(ownTags))].sort(), fresh = here.some(isNew) ? ['New'] : [];
-  const chip = (value, text = value) => el('button', { className: 'chip', textContent: text, ariaPressed: String(filter === value), onclick: () => { filter = value; show(); } });
+  const chip = (value, text = value) => el('button', { className: 'chip', ariaPressed: String(filter === value), onclick: () => { filter = value; show(); } }, text, value && el('small', { textContent: here.filter(i => isKind(i, value)).length }));
   const choice = (name, options, now, change) => el('select', { ariaLabel: name, onchange: e => { change(e.target.value); show(); } }, ...options.map(([value, text]) => el('option', { value, textContent: text, selected: now === value })));
   return el('div', { className: 'bar' },
     el('div', { className: 'head' }, el('h1', {}, game || page.name, el('small', { textContent: `${game && page.id !== 'all' ? page.name + ', ' : ''}${found.length < here.length ? `${found.length} of ` : ''}${here.length} ${here.length === 1 ? 'file' : 'files'}, ${bytes(found.reduce((a, i) => a + i.size, 0))}` })),
@@ -251,6 +273,8 @@ function renderLibrary() {
   seen.disconnect();
   more.disconnect();
   const list = visible();
+  lit = list[0]?.path;
+  glow();
   if (!list.length) {
     const searching = $('search').value || filter || days;
     const box = el('div', { className: 'empty' }, el('b', { textContent: searching ? 'No results' : 'Nothing on tape yet' }));
@@ -396,7 +420,7 @@ function openViewer(i) {
   $('v-fit').classList.remove('on');
   Object.assign(view, { z: 1, x: 0, y: 0 });
   const src = `${convertFileSrc(i.path)}?${i.size}`; // a replaced file must not come from the cache
-  video = isVideo ? el('video', { src, autoplay: true, volume: localStorage.volume ?? 1 }) : null;
+  video = isVideo ? el('video', { src, autoplay: true, poster: thumbs.get(i.path) ?? '', volume: localStorage.volume ?? 1 }) : null;
   $('stage').replaceChildren(video ?? el('img', { src, alt: i.name, draggable: false }));
   drawZoom();
   $('moments').replaceChildren();
@@ -424,6 +448,7 @@ function openViewer(i) {
   }
   // Not modal: the sidebar and the title bar stay in use.
   if (!$('viewer').open) $('viewer').show();
+  glow();
   $('player').focus();
   document.querySelector('.v-main').scrollTop = 0;
 }
@@ -594,7 +619,8 @@ $('v-full').onclick = fullScreen;
 const drawAuto = () => { $('v-auto').classList.toggle('on', !!localStorage.next); $('v-auto').ariaPressed = String(!!localStorage.next); };
 $('v-auto').onclick = () => { localStorage.next = localStorage.next ? '' : 1; drawAuto(); };
 drawAuto();
-$('v-close').onclick = () => $('viewer').close();
+const leave = () => morph(current.path, () => $('viewer').close());
+$('v-close').onclick = leave;
 $('v-reveal').onclick = () => reveal(current);
 $('v-copy').onclick = () => copy(current);
 $('v-fav').onclick = async () => { await favorite(current); $('v-fav').classList.toggle('on', isFavorite(current)); };
@@ -641,11 +667,11 @@ $('v-export').onclick = async () => {
     exportKind();
   }
 };
-$('viewer').onclose = () => { release(); $('stage').replaceChildren(); refresh(); };
+$('viewer').onclose = () => { release(); glow(); $('stage').replaceChildren(); refresh(); };
 document.onkeydown = e => {
   if (e.key === 'f' && e.ctrlKey || e.key === '/' && !e.target.matches('input, textarea')) { e.preventDefault(); $('search').select(); return; }
   if (!$('viewer').open || e.target.matches('#v-name, #v-text, #search, select')) return;
-  if (e.key === 'Escape') return document.fullscreenElement ? document.exitFullscreen() : $('viewer').close();
+  if (e.key === 'Escape') return document.fullscreenElement ? document.exitFullscreen() : leave();
   const seek = { ArrowLeft: -5, ArrowRight: 5 }[e.key], frame = { ',': -1, '.': 1 }[e.key], way = { PageUp: -1, PageDown: 1 }[e.key];
   const size = { '+': 1.4, '=': 1.4, '-': 1 / 1.4, 0: 0 }[e.key];
   awake();
@@ -950,8 +976,8 @@ document.oncontextmenu = e => { if (!e.target.matches('input')) e.preventDefault
 listen('status', e => { status = e.payload; renderStatus(); });
 listen('saved', async e => {
   const name = e.payload.split(/[\\/]/).pop().replace(/\.\w+$/, '');
-  toast(`Saved: ${label({ name })}`);
   if (!$('viewer').open) await refresh();
+  toast(`Saved: ${label({ name })}`, async () => { await refresh(); const i = items.find(i => i.path === e.payload); if (i) openViewer(i); }, 'Watch');
 });
 listen('problem', e => toast(e.payload));
 addEventListener('focus', () => { if (config && !$('viewer').open) refresh(); });

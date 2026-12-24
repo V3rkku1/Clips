@@ -1,0 +1,339 @@
+// The page in a real browser with a stand-in for the Rust side: node --test tests/ui.cjs
+// CLIPS_SHOTS=folder also saves pictures of the screens.
+const { test, before, after, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), http = require('node:http'), path = require('node:path');
+const { chromium } = require('playwright');
+
+const ui = path.join(__dirname, '../ui');
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.webm': 'video/webm', '.svg': 'image/svg+xml' };
+const picture = n => `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="hsl(${n * 67} 60% 45%)"/><circle cx="420" cy="150" r="90" fill="hsl(${n * 67 + 40} 80% 65%)"/></svg>`;
+
+/** Runs in the page before app.js. */
+function mock() {
+  const hour = 36e5, now = Date.now(), noon = new Date().setHours(12, 0, 0, 0);
+  localStorage.visit ??= now - hour;
+  const item = (name, game, kind, time, seconds, n) => ({ path: `C:\\V\\${game}\\${kind}\\${name}.mp4`, name, game, kind, size: 3e7 * n, time, seconds });
+  const db = window.db = [
+    item('Ace with M4A1-S on Mirage 2026-12-23 14-05-33', 'Counter-Strike 2', 'Clips', now - 1000, 24, 1),
+    item('Triple Kill 2026-12-23 13-41-02', 'VALORANT', 'Clips', now - 2000, 16, 2),
+    item('Clip #funny on Dust 2 2026-12-22 13-02-10', 'Counter-Strike 2', 'Clips', noon - 24 * hour, 15, 3),
+    item('Double Kill 2026-12-22 21-10-00', 'VALORANT', 'Clips', noon - 25 * hour, 14, 4),
+    item('Clip <img src=x onerror=alert(1)>', 'Hades', 'Clips', noon - 26 * hour, 30, 2),
+    item('Recording 2026-12-10 20-00-00', 'Hades', 'Recordings', noon - 12 * 24 * hour, 1934, 9),
+    { ...item('Screenshot 2026-12-10 20-00-00', 'Hades', 'Screenshots', noon - 12 * 24 * hour, null, 1), path: 'C:\\V\\Hades\\Screenshots\\s.png' },
+  ];
+  let bin = [];
+  const config = { folder: 'C:\\V', enabled: true, desktop: false, seconds: 15, longSeconds: 60, fps: 60, height: 0, hevc: false, quality: 1, stretch: true, aspect: 'auto', cursor: false, allAudio: false, gameVolume: 1, apps: {}, mic: false, micDevice: '', micVolume: 1, before: 10, after: 4, arcade: false, cs2On: true, cs2: ['double'], valorantOn: true, valorant: ['double'], lolOn: true, lol: ['triple'], hotkeys: { clip: 'F8', long: 'Shift+F8', screenshot: 'F9', record: 'F10', bookmark: 'Ctrl+F8' }, games: {}, sound: true, autoSound: true, soundName: '', popup: true, maxGb: 0, autostart: false, favorites: [] };
+  const answers = {
+    state: () => ({ version: '1.0.0', config: structuredClone(config), status: { game: 'Counter-Strike 2', buffering: true, encoder: 'h264_nvenc', gpu: true, height: 1440, recording: false, error: null } }),
+    list_items: () => structuredClone(db),
+    buffer: () => ({ seconds: 47, keep: 60, marks: [{ ago: 22, id: 'kill' }, { ago: 22, id: 'triple' }, { ago: 5, id: 'death' }] }),
+    thumbnail: a => `pic-${db.findIndex(i => i.path === a.path)}`,
+    filmstrip: () => 'pic-9',
+    details: () => ({ tracks: ['Game', 'Discord'], moments: [[13, 'kill'], [11, 'kill'], [11, 'double'], [2, 'death']] }),
+    set_config: a => { if (a.config.fps === 90) throw 'Not possible'; Object.assign(config, a.config); },
+    delete_item: a => { bin.push(...db.filter(i => i.path === a.path)); db.splice(db.findIndex(i => i.path === a.path), 1); },
+    restore_items: a => { db.push(...bin.filter(i => a.paths.includes(i.path))); db.sort((x, y) => y.time - x.time); },
+    rename_item: a => { const i = db.find(i => i.path === a.path); i.path = i.path.replace(i.name, a.name); i.name = a.name; return i.path; },
+    devices: () => ({ apps: [], mics: [], programs: [] }),
+    check_update: () => window.update ?? null,
+    split_tracks: () => ['pic-1', 'pic-2'],
+  };
+  window.calls = [];
+  const heard = window.heard = {};
+  window.__TAURI__ = {
+    core: {
+      convertFileSrc: p => p.startsWith('pic-') ? `/${p}.svg` : p.endsWith('.png') ? '/pic-6.svg' : '/clip.webm',
+      invoke: async (name, a) => { calls.push([name, structuredClone(a ?? null)]); return answers[name]?.(a); },
+    },
+    event: { listen: async (name, f) => { heard[name] = f; } },
+    window: { getCurrentWindow: () => ({ minimize: () => calls.push(['minimize']), close: () => calls.push(['close']), toggleMaximize() {} }) },
+    dialog: { open: async () => 'C:\\Sounds\\x.mp3' },
+  };
+}
+
+let server, browser, p, problems;
+before(async () => {
+  server = http.createServer((q, r) => {
+    const name = q.url.split('?')[0], n = /pic-(-?\d+)/.exec(name);
+    const file = name === '/clip.webm' ? path.join(__dirname, 'clip.webm') : path.join(ui, name === '/' ? 'index.html' : path.basename(name));
+    if (!n && !fs.existsSync(file)) return r.writeHead(404).end();
+    const data = n ? Buffer.from(picture(+n[1])) : fs.readFileSync(file), part = /bytes=(\d+)-(\d*)/.exec(q.headers.range ?? '');
+    const head = { 'content-type': n ? TYPES['.svg'] : TYPES[path.extname(file)], 'accept-ranges': 'bytes' };
+    if (!part) return r.writeHead(200, head).end(data);
+    const from = +part[1], to = part[2] ? +part[2] : data.length - 1;
+    r.writeHead(206, { ...head, 'content-range': `bytes ${from}-${to}/${data.length}` }).end(data.subarray(from, to + 1));
+  });
+  await new Promise(done => server.listen(0, done));
+  browser = await chromium.launch();
+});
+after(async () => { await browser.close(); server.close(); });
+beforeEach(() => open());
+afterEach(async () => { await p.context().close(); assert.deepEqual(problems, []); });
+
+async function open({ width = 1180, height = 760, storage = {}, ...more } = {}) {
+  await p?.context().close();
+  const context = await browser.newContext({ viewport: { width, height }, ...more });
+  p = await context.newPage();
+  p.setDefaultTimeout(5000);
+  problems = [];
+  p.on('pageerror', e => problems.push(String(e)));
+  p.on('console', m => m.type() === 'error' && problems.push(m.text()));
+  p.on('dialog', d => { problems.push('a file name ran as code'); d.dismiss(); });
+  await p.addInitScript(s => Object.assign(localStorage, s), storage);
+  await p.addInitScript(mock);
+  await p.goto(`http://localhost:${server.address().port}/`);
+  await p.locator('.cell').first().waitFor();
+}
+const cards = () => p.locator('.cell').count();
+const last = name => p.evaluate(n => calls.findLast(c => c[0] === n)?.[1], name);
+const until = async (get, want, what) => { let got; for (let n = 0; n < 60; n++) { got = await get(); if (got === want) return; await p.waitForTimeout(50); } assert.equal(got, want, what); };
+const shot = async name => { if (process.env.CLIPS_SHOTS) { await p.waitForTimeout(700); await p.screenshot({ path: path.join(process.env.CLIPS_SHOTS, `${name}.png`) }); } };
+const button = (name, exact = true) => p.getByRole('button', { name, exact });
+const watch = async n => { await p.locator('.clip').nth(n).click(); await p.locator('#viewer[open]').waitFor(); await until(() => p.evaluate(() => document.getAnimations().length === 0 || !document.activeViewTransition), true); };
+
+test('search understands plays, maps, days, games and tags', async () => {
+  await shot('library');
+  for (const [words, count] of [['3k', 1], ['ace mirage', 1], ['MIRAGE m4a1', 1], ['yesterday', 3], ['valorant yesterday', 1], ['#funny', 1], ['hades', 2], ['zzz', 0]]) {
+    await p.fill('#search', words);
+    assert.equal(await cards(), count, words);
+  }
+  await button('Show everything').click();
+  assert.equal(await cards(), 6);
+  await p.keyboard.press('Control+f');
+  assert.equal(await p.evaluate(() => document.activeElement.id), 'search');
+});
+
+test('filters, time and order', async () => {
+  for (const [name, count] of [[/^New/, 2], [/^ACE/, 1], [/^#funny/, 1], [/^All/, 6]]) {
+    await button(name, false).click();
+    assert.equal(await cards(), count, String(name));
+  }
+  await p.getByLabel('Time').selectOption('1');
+  assert.equal(await cards(), 2);
+  await p.getByLabel('Time').selectOption('7');
+  assert.equal(await cards(), 5);
+  await p.getByLabel('Sort by').selectOption('best');
+  assert.deepEqual(await p.locator('.cell .tag').allTextContents(), ['ACE', '3K', '2K']);
+  await p.getByLabel('Sort by').selectOption('old');
+  assert.match(await p.locator('.cell').first().textContent(), /onerror/);
+});
+
+test('sidebar shows kinds and games', async () => {
+  await p.locator('#games button', { hasText: 'VALORANT' }).click();
+  assert.equal(await cards(), 2);
+  assert.match(await p.textContent('h1'), /^VALORANT/);
+  await p.locator('nav button', { hasText: 'Screenshots' }).click();
+  await p.locator('.clip').click();
+  await p.locator('#stage img').waitFor();
+  assert.equal(await p.locator('#hud .video-only:visible').count(), 0);
+});
+
+test('delete and undo', async () => {
+  await p.locator('.cell').nth(1).click({ button: 'right' });
+  await shot('menu');
+  await p.getByRole('menuitem', { name: 'Delete' }).click();
+  await until(cards, 5);
+  await button('Undo').click();
+  await until(cards, 6);
+  assert.match((await last('restore_items')).paths[0], /Triple Kill/);
+  await p.locator('.clip').first().focus();
+  await p.keyboard.press('Delete');
+  await until(cards, 5);
+  assert.match((await last('delete_item')).path, /Ace/);
+});
+
+test('clips can be dragged out, one or all selected', async () => {
+  await p.locator('.thumb').nth(2).hover();
+  await p.mouse.down();
+  await p.mouse.move(700, 600, { steps: 8 });
+  await p.mouse.up();
+  await until(async () => (await last('drag_items'))?.paths.length, 1);
+  assert.match((await last('drag_items')).paths[0], /#funny/);
+  await button('Select').click();
+  await p.locator('.clip').nth(0).click();
+  await p.locator('.clip').nth(1).click();
+  await shot('selected');
+  await p.locator('.clip').nth(1).dispatchEvent('dragstart');
+  assert.equal((await last('drag_items')).paths.length, 2);
+  await button('Copy files').click();
+  assert.equal((await last('copy_items')).paths.length, 2);
+  await p.click('#picked-delete');
+  await until(cards, 4);
+});
+
+test('a card opens in the player and closes back', async () => {
+  await watch(1);
+  await p.waitForTimeout(400);
+  await shot('player');
+  assert.equal(await p.inputValue('#v-name'), 'Triple Kill');
+  assert.deepEqual(await p.locator('#moments button').allTextContents(), ['Kill', '2K', 'Death']);
+  assert.equal(await p.locator('.v-cards').isVisible(), false, 'editing is off at first');
+  assert.equal(await p.locator('.next').count(), 5);
+  await p.keyboard.press('Escape');
+  await until(() => p.locator('#viewer[open]').count(), 0);
+  await until(() => p.locator('#stage video').count(), 0, 'the file is let go');
+  await until(() => p.evaluate(() => [...document.querySelectorAll('.thumb')].filter(t => t.style.viewTransitionName).length), 0);
+});
+
+test('works the same without animations', async () => {
+  await open({ reducedMotion: 'reduce' });
+  await watch(0);
+  assert.equal(await p.inputValue('#v-name'), 'Ace with M4A1-S on Mirage');
+  await p.click('#v-close');
+  await until(() => p.locator('#viewer[open]').count(), 0);
+});
+
+test('keys in the player', async () => {
+  await watch(1);
+  await until(() => p.evaluate(() => video.readyState > 1), true);
+  await p.keyboard.press(' ');
+  await until(() => p.evaluate(() => video.paused), true);
+  await p.evaluate(() => { video.currentTime = 0; });
+  await p.keyboard.press('ArrowRight');
+  await until(() => p.evaluate(() => Math.round(video.currentTime)), 5);
+  await p.keyboard.press('n');
+  await until(() => p.evaluate(() => video.currentTime < 5), true);
+  await p.keyboard.press('+');
+  assert.ok(await p.evaluate(() => view.z) > 1);
+  await p.keyboard.press('0');
+  assert.equal(await p.evaluate(() => view.z), 1);
+  await p.keyboard.press('PageDown');
+  assert.equal(await p.inputValue('#v-name'), 'Clip #funny on Dust 2');
+  await p.keyboard.press('f');
+  await until(() => p.evaluate(() => document.fullscreenElement?.id), 'player');
+});
+
+test('the end of a clip repeats it, or plays the next', async () => {
+  await watch(0);
+  await until(() => p.evaluate(() => video.readyState > 1), true);
+  const end = () => p.evaluate(() => { video.currentTime = video.duration - .3; return video.play(); });
+  await end();
+  await until(() => p.evaluate(() => video.currentTime < 2 && !video.paused), true);
+  assert.match(await p.inputValue('#v-name'), /^Ace/);
+  await p.click('#v-auto');
+  await end();
+  await until(() => p.inputValue('#v-name'), 'Triple Kill');
+});
+
+test('pointing at a card plays it from before the first kill', async () => {
+  await p.locator('.clip').nth(1).hover();
+  await p.locator('.clip video').waitFor();
+  assert.equal(await p.locator('.line u').count(), 3);
+  await until(() => p.evaluate(() => document.querySelector('.clip video').currentTime >= 1), true); // 16 - 13 - 2
+  await shot('preview');
+  await p.mouse.move(700, 20);
+  await until(() => p.locator('.clip video, .line').count(), 0);
+});
+
+test('rename keeps the date and adds a tag', async () => {
+  await p.locator('.cell').nth(1).click({ button: 'right' });
+  await p.getByRole('menuitem', { name: 'Rename or #tag' }).click();
+  await p.keyboard.type(' #clutch');
+  await p.keyboard.press('Enter');
+  await until(async () => (await last('rename_item'))?.name, 'Triple Kill #clutch 2026-12-23 13-41-02');
+  await p.click('#v-close');
+  await button(/^#clutch/, false).waitFor();
+});
+
+test('editing tools: trim, formats, sound, replace', async () => {
+  await open({ storage: { edit: '1' } });
+  await watch(0);
+  await p.locator('#t-start').fill('2');
+  await p.locator('#t-end').fill('4');
+  await shot('editing');
+  await p.click('#v-export');
+  await until(async () => (await last('export_item'))?.options.end, 4);
+  assert.equal((await last('export_item')).replace, false);
+  await until(() => p.textContent('#v-export'), 'Save copy');
+  await p.selectOption('#v-format', 'gif');
+  assert.equal(await p.locator('#v-replace').isVisible(), false);
+  await p.click('#v-export');
+  await until(async () => (await last('export_item')).options.gif, true);
+  await p.selectOption('#v-format', 'same');
+  await p.locator('#v-replace input').click();
+  await p.click('#v-export');
+  await until(async () => (await last('export_item')).replace, true);
+  await p.locator('#v-close').click();
+  await button('Make highlights').first().click();
+  await p.click('#picked-montage');
+  await until(async () => (await last('montage'))?.paths.length, 2);
+});
+
+test('settings are saved, refused ones go back', async () => {
+  await p.click('#live-key');
+  await button('Save clip hotkey').click();
+  await p.keyboard.press('Alt+KeyX');
+  await until(() => p.textContent('#live-key'), 'Alt+X');
+  await p.getByRole('tab', { name: 'Capture' }).click();
+  await p.locator('.seg label', { hasText: '120' }).click();
+  await until(async () => (await last('set_config')).config.fps, 120);
+  await p.locator('.seg label', { hasText: /^90$/ }).click();
+  await until(() => p.evaluate(() => config.fps), 120);
+  for (const name of ['Hotkeys', 'Sound', 'Auto clips', 'Games', 'General']) {
+    await p.getByRole('tab', { name }).click();
+    assert.ok(await p.locator('.settings .row:visible').count() > 0, name);
+    await shot(`settings-${name}`);
+  }
+  await p.getByRole('radio', { name: 'Violet' }).click();
+  assert.equal(await p.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--tape')), '#a991ff');
+  await button('Check for updates').click();
+  await button('Up to date').waitFor();
+});
+
+test('the recorder strip and what it announces', async () => {
+  const tape = await p.locator('#tape').boundingBox();
+  await p.mouse.click(tape.x + tape.width / 2, tape.y + 10);
+  await until(async () => Math.round((await last('clip_last'))?.seconds / 10), 3);
+  await button('Bookmark this moment').click();
+  assert.equal((await last('capture')).action, 'bookmark');
+  await p.evaluate(() => {
+    db.unshift({ ...db[0], name: 'Quad Kill 2026-12-24 10-00-00', path: 'C:\\V\\VALORANT\\Clips\\Quad Kill 2026-12-24 10-00-00.mp4', time: Date.now() });
+    heard.saved({ payload: db[0].path });
+  });
+  await until(cards, 7);
+  await button('Watch').click();
+  assert.equal(await p.inputValue('#v-name'), 'Quad Kill');
+});
+
+test('nothing recorded yet', async () => {
+  await p.evaluate(() => { db.length = 0; heard.status({ payload: { game: null, buffering: false, recording: false, error: null } }); return refresh(); });
+  await p.getByText('Nothing on tape yet').waitFor();
+  assert.equal(await p.locator('.start kbd').count(), 4);
+  assert.equal(await button('Screenshot').isDisabled(), true);
+  await shot('empty');
+});
+
+test('fits the smallest window', async () => {
+  await open({ width: 960, height: 600, storage: { edit: '1' } });
+  const wide = () => p.evaluate(() => ['view', 'deck'].concat(document.querySelector('.v-main').offsetWidth ? 'viewer' : []).filter(id => { const e = document.getElementById(id); return e.scrollWidth > e.clientWidth; }));
+  assert.deepEqual(await wide(), []);
+  await shot('small');
+  await watch(0);
+  assert.deepEqual(await wide(), []);
+  const box = await p.locator('#v-export').boundingBox();
+  assert.ok(box.x > 224 && box.x + box.width < 960);
+});
+
+test('3000 clips: fast search, more cards while scrolling', async () => {
+  const ms = await p.evaluate(async () => {
+    const base = [...db];
+    items = Array.from({ length: 3000 }, (_, n) => ({ ...base[n % 5], path: `x${n}`, time: Date.now() - n * 36e5 }));
+    renderLibrary();
+    const s = document.getElementById('search'), from = performance.now();
+    s.value = 'mirage';
+    s.oninput();
+    document.body.offsetHeight;
+    return performance.now() - from;
+  });
+  assert.ok(ms < 250, `${ms} ms`);
+  assert.equal(await cards(), 120);
+  await p.evaluate(() => { const v = document.getElementById('view'); v.scrollTop = v.scrollHeight; });
+  await until(async () => await cards() >= 240, true);
+});
+
+test('every button has a name', async () => {
+  await watch(0);
+  assert.deepEqual(await p.evaluate(() => [...document.querySelectorAll('button')].filter(b => !b.hidden && b.id !== 'tape' && !(b.ariaLabel || b.title || b.textContent.trim())).map(b => b.outerHTML)), []);
+});

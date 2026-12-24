@@ -163,18 +163,29 @@ try {
   Start-Sleep 2
   $r = New-Object Win.Keys+Box
   [Win.Keys]::GetWindowRect($w, [ref]$r) | Out-Null
-  $x = $r.Left + 224 + 24 + 100; $y = $r.Top + 270 # the first card
+  $x = $r.Left + 224 + 24 + 100; $y = $r.Top + 270 # the first card, the second is 240 or more to the right
   $moveTo = { param($x, $y) [Windows.Forms.Cursor]::Position = New-Object Drawing.Point $x, $y; [Win.Keys]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
-  & $moveTo $x $y
-  [Win.Keys]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200
-  1..20 | ForEach-Object { & $moveTo ([int]($x + (80 - $x) * $_ / 20)) ([int]($y + (80 - $y) * $_ / 20)) }
-  Start-Sleep -Milliseconds 800; & $moveTo 82 82
-  Save-Screen drag
-  [Win.Keys]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep 2
-  if (-not (Test-Path $dropped)) { throw 'Nothing arrived in the other program' }
-  $files = @(Get-Content $dropped)
-  "Dropped: $files" | Out-Host
-  if ($files.Count -ne 1 -or -not (Test-Path $files[0]) -or $files[0] -notlike '*Double Kill*.mp4') { throw 'The wrong file was dropped' }
+  $press = { [Win.Keys]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200 }
+  $release = { [Win.Keys]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 300 }
+  function Drag-Clips($count) {
+    Remove-Item $dropped -ErrorAction SilentlyContinue
+    & $moveTo $x $y; & $press
+    1..20 | ForEach-Object { & $moveTo ([int]($x + (80 - $x) * $_ / 20)) ([int]($y + (80 - $y) * $_ / 20)) }
+    Start-Sleep -Milliseconds 800; & $moveTo 82 82
+    & $release; Start-Sleep 2
+    Save-Screen "drag$count"
+    if (-not (Test-Path $dropped)) { throw 'Nothing arrived in the other program' }
+    $files = @(Get-Content $dropped)
+    "Dropped: $files" | Out-Host
+    if ($files.Count -ne $count -or ($files | Where-Object { -not (Test-Path $_) }) -or $files[0] -notlike '*Double Kill*.mp4') { throw 'The wrong files were dropped' }
+  }
+  Drag-Clips 1
+  [Win.Keys]::keybd_event(0x11, 0, 0, 0) # Ctrl and a click selects
+  & $moveTo $x $y; & $press; & $release
+  & $moveTo ($x + 240) $y; & $press; & $release
+  [Win.Keys]::keybd_event(0x11, 0, 2, 0)
+  Start-Sleep 1
+  Drag-Clips 2
   if ($app.HasExited) { throw 'The app closed' }
 
   Start-Sleep 1

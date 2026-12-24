@@ -8,6 +8,14 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.10**
+- A card grows into the player when you open it, and shrinks back when you close it
+- The window takes its light from your clips
+- Pointing at a clip shows how far the preview is and where the kills are
+- Bigger pictures without boxes around them, and filters that say how many clips they hold
+- "Watch" button in the message when a clip was saved
+- Animations stay off when they are off in Windows
+
 **New in 0.9**
 - Drag clips out of the library straight into your editor, a folder or a chat. Select several to drag them all
 - Search understands plays, maps, guns, games, days and months together: "3K Mirage yesterday". Ctrl+F jumps to it
