@@ -19,7 +19,7 @@ const icon = name => {
 };
 const setIcon = (button, name) => button.querySelector('use').setAttribute('href', '#i-' + name);
 
-let config, status, items = [], shown = '', page, game = '', current = null, filter = '', sort = 'time', picked = null;
+let version, config, status, items = [], shown = '', page, game = '', current = null, filter = '', sort = 'time', picked = null;
 
 let toastTimer;
 /** undo: what the button in the message does. */
@@ -151,11 +151,20 @@ function preview(button, thumb, i) {
   let wait;
   const stop = () => {
     clearTimeout(wait);
+    wait = null;
     const v = thumb.querySelector('video');
     if (v) { v.removeAttribute('src'); v.load(); v.remove(); } // frees the decoder and the file
   };
   button.onmouseenter = () => {
-    wait = setTimeout(() => thumb.append(el('video', { src: convertFileSrc(i.path), muted: true, loop: true, autoplay: true })), 350);
+    wait = setTimeout(async () => {
+      const mine = wait, d = await invoke('details', { path: i.path }).catch(() => null);
+      if (wait !== mine) return; // the pointer has left
+      // From just before the first kill: the seconds up to it are the dull ones.
+      const first = Math.max(0, ...(d?.moments ?? []).filter(m => m[1] !== 'death').map(m => m[0]).filter(ago => ago <= i.seconds));
+      const v = el('video', { src: convertFileSrc(i.path), muted: true, loop: true, autoplay: true });
+      if (first) v.currentTime = Math.max(i.seconds - first - 2, 0);
+      thumb.append(v);
+    }, 350);
   };
   button.onmouseleave = stop;
   button.addEventListener('click', stop);
@@ -494,7 +503,13 @@ const nextMoment = () => { if (stops.length) { jump(stops.find(s => s > video.cu
 
 function tick() {
   if (!video) return;
-  if (video.currentTime >= range.end) video.currentTime = range.start;
+  const { ended } = video;
+  if (ended || video.currentTime >= range.end) {
+    // A trimmed clip repeats, so that the cut can be judged.
+    if (localStorage.next && !range.start && range.end === current.seconds && neighbor(1) && !isImage(neighbor(1))) return move(1);
+    video.currentTime = range.start;
+    if (ended) video.play();
+  }
   drawHead();
   if (!video.paused) requestAnimationFrame(tick);
 }
@@ -533,6 +548,9 @@ $('v-volume').value = localStorage.volume ?? 1;
 $('v-volume').oninput = e => { video.volume = localStorage.volume = e.target.value; if (quiet) $('v-mute').click(); paint(e.target); };
 $('v-fit').onclick = e => e.currentTarget.classList.toggle('on', $('stage').classList.toggle('fill'));
 $('v-full').onclick = fullScreen;
+const drawAuto = () => { $('v-auto').classList.toggle('on', !!localStorage.next); $('v-auto').ariaPressed = String(!!localStorage.next); };
+$('v-auto').onclick = () => { localStorage.next = localStorage.next ? '' : 1; drawAuto(); };
+drawAuto();
 $('v-close').onclick = () => $('viewer').close();
 $('v-reveal').onclick = () => reveal(current);
 $('v-copy').onclick = () => copy(current);
@@ -768,6 +786,15 @@ async function renderSettings() {
       ] : []),
       switchRow('Message over the game', 'popup', 'Shows for two seconds what was saved. It is not visible in clips.'),
       switchRow('Open at login', 'autostart', 'Starts hidden in the tray'),
+      row(`Version ${version}`, el('button', { className: 'soft', textContent: 'Check for updates', onclick: async e => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        try {
+          const found = await call('check_update');
+          b.textContent = found ? `Get ${found}` : 'Up to date';
+          if (found) b.onclick = () => call('open_releases');
+        } finally { b.disabled = false; }
+      } }), 'Asks GitHub, and only when you press this'),
     ));
   // Everything after a heading belongs to it; show only the headings of the open tab.
   let section;
@@ -883,7 +910,7 @@ listen('problem', e => toast(e.payload));
 addEventListener('focus', () => { if (config && !$('viewer').open) refresh(); });
 
 (async () => {
-  ({ config, status } = await call('state'));
+  ({ version, config, status } = await call('state'));
   renderStatus();
   go(PAGES[0]);
   // The window stays hidden until now. Nothing is on screen yet, so no animation frame would come.

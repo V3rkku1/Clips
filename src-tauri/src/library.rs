@@ -171,17 +171,24 @@ pub fn owned(app: &App, path: &Path) -> Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
+/// Where the picture of a clip is taken: just before the last kill. None without one.
+fn best_moment(length: f64, moments: &[(f32, String)]) -> Option<f64> {
+    let last = moments.iter().filter(|m| m.1 != "death" && m.1 != "bookmark").map(|m| m.0 as f64).filter(|ago| *ago <= length).reduce(f64::min)?;
+    Some((length - last - 0.3).max(0.0))
+}
+
 /// Cached picture of a clip: one frame, or ten side by side for the timeline.
 pub fn thumbnail(app: &App, path: &Path, strip: bool) -> Result<PathBuf> {
     let meta = path.metadata()?;
     let mut h = DefaultHasher::new();
     (path, meta.len(), meta.modified()?).hash(&mut h);
     let dir = app.cache.join("thumbs");
-    let out = dir.join(format!("{:016x}{}.jpg", h.finish(), if strip { "-strip" } else { "" }));
+    let length = duration(path);
+    let best = length.filter(|_| !strip).and_then(|l| best_moment(l, &details(path).ok()?.moments));
+    let out = dir.join(format!("{:016x}{}.jpg", h.finish(), if strip { "-strip" } else if best.is_some() { "-best" } else { "" }));
     if !out.exists() {
         fs::create_dir_all(&dir)?;
         let mut c = recorder::ffmpeg();
-        let length = duration(path);
         let filter = match length {
             // Keyframes only: ten times less to decode.
             Some(d) if strip => {
@@ -190,7 +197,7 @@ pub fn thumbnail(app: &App, path: &Path, strip: bool) -> Result<PathBuf> {
                 format!("fps=10/{:.3}:round=up,scale=128:72,tile=10x1", (d - 1.0).max(0.5))
             }
             _ => {
-                c.args(["-ss", &format!("{:.2}", length.unwrap_or(0.0) / 2.0)]);
+                c.args(["-ss", &format!("{:.2}", best.unwrap_or(length.unwrap_or(0.0) / 2.0))]);
                 "scale=640:-2".into()
             }
         };
@@ -513,6 +520,14 @@ mod tests {
         assert_eq!(at(&[]), (0.0, 30.0));
         assert_eq!(at(&[(5.0, "death")]), (0.0, 30.0));
         assert_eq!(at(&[(40.0, "kill")]), (0.0, 30.0), "from before the clip");
+    }
+
+    #[test]
+    fn picture_shows_the_last_kill() {
+        let at = |m: &[(f32, &str)]| best_moment(20.0, &m.iter().map(|(t, id)| (*t, id.to_string())).collect::<Vec<_>>());
+        assert_eq!(at(&[(9.0, "kill"), (4.0, "kill"), (4.0, "double"), (1.0, "death"), (0.5, "bookmark")]), Some(15.7));
+        assert_eq!(at(&[(20.0, "kill")]), Some(0.0));
+        assert_eq!(at(&[(1.0, "death"), (30.0, "kill")]), None);
     }
 
     #[test]

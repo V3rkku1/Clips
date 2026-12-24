@@ -8,6 +8,12 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.8**
+- Pictures in the library show the last kill instead of the middle of the clip
+- Pointing at a clip plays it from just before the first kill
+- "Play the next clip at the end" button in the player
+- Check for updates in Settings > General. It asks GitHub, and only when you press it
+
 **New in 0.7**
 - Bookmark key, Ctrl+F8: marks a moment on the timeline, so you find it again in a clip or a long recording
 - Undo after deleting clips

@@ -195,7 +195,7 @@ fn ready(window: tauri::WebviewWindow) {
 
 #[tauri::command(async)]
 fn state(app: Shared) -> Value {
-    json!({ "config": *app.cfg.read().unwrap(), "status": *app.status.lock().unwrap() })
+    json!({ "version": env!("CARGO_PKG_VERSION"), "config": *app.cfg.read().unwrap(), "status": *app.status.lock().unwrap() })
 }
 
 #[tauri::command(async)]
@@ -334,6 +334,32 @@ fn play_sound(app: Shared) {
     app.beep();
 }
 
+const RELEASES: &str = "https://github.com/V3rkku1/Clips/releases/latest";
+
+/// "v0.10.0" is newer than "0.9.2".
+fn newer(tag: &str, mine: &str) -> bool {
+    let parts = |v: &str| v.trim_start_matches('v').split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    parts(tag) > parts(mine)
+}
+
+/// The number of a newer version, if there is one. The only thing that goes online, and only when the player asks.
+#[tauri::command(async)]
+fn check_update() -> Reply<Option<String>> {
+    // GitHub sends this address on to the one of the newest version. Windows ships curl.
+    let mut c = Command::new("curl");
+    c.args(["-sf", "-m", "10", "-A", "Clips", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "%{redirect_url}", RELEASES]);
+    sys::hide_console(&mut c);
+    let out = c.output().map_err(text)?;
+    let url = String::from_utf8_lossy(&out.stdout).into_owned();
+    let tag = url.rsplit_once("/tag/").map(|t| t.1.trim()).filter(|_| out.status.success()).ok_or("GitHub cannot be reached")?;
+    Ok(newer(tag, env!("CARGO_PKG_VERSION")).then(|| tag.trim_start_matches('v').to_string()))
+}
+
+#[tauri::command(async)]
+fn open_releases() -> Reply<()> {
+    Command::new("explorer").arg(RELEASES).spawn().map(drop).map_err(text)
+}
+
 /// Puts the file itself on the clipboard, ready to paste into a chat.
 #[tauri::command(async)]
 fn copy_item(app: Shared, path: PathBuf) -> Reply<()> {
@@ -468,7 +494,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, restore_items, export_item, copy_item, reveal, set_sound, play_sound, devices, setup_cs2
+            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, restore_items, export_item, copy_item, reveal, set_sound, play_sound, check_update, open_releases, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")
@@ -480,4 +506,13 @@ fn main() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn versions() {
+        assert!(super::newer("v0.10.0", "0.9.2") && super::newer("v1.0.0", "0.9.2"));
+        assert!(!super::newer("v0.9.2", "0.9.2") && !super::newer("v0.9.1", "0.9.2") && !super::newer("", "0.9.2"));
+    }
 }
