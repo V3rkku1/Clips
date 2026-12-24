@@ -96,16 +96,16 @@ pub fn list(root: &Path) -> Vec<Item> {
     out
 }
 
-/// The oldest files to remove so that the library fits `limit`. Only clips and recordings:
-/// the folder may hold videos of someone else. Never favorites, never `newest`.
-fn excess(items: &[Item], limit: u64, favorites: &BTreeSet<PathBuf>, newest: &Path) -> Vec<PathBuf> {
+/// The files to remove: those from before `cutoff` (ms), then the oldest until the library fits `limit`.
+/// Only clips and recordings: the folder may hold videos of someone else. Never favorites, never `newest`.
+fn excess(items: &[Item], limit: u64, cutoff: u64, favorites: &BTreeSet<PathBuf>, newest: &Path) -> Vec<PathBuf> {
     let ours: Vec<_> = items.iter().filter(|i| ["Clips", "Recordings", "Screenshots", "GIFs"].contains(&i.kind.as_str())).collect();
     let mut over = ours.iter().map(|i| i.size).sum::<u64>().saturating_sub(limit);
     let removable = |i: &&&Item| ["Clips", "Recordings"].contains(&i.kind.as_str()) && !favorites.contains(&i.path) && i.path != newest;
     // The list has the newest first.
     let mut out = Vec::new();
     for i in ours.iter().rev().filter(removable) {
-        if over == 0 {
+        if over == 0 && i.time >= cutoff {
             break;
         }
         over = over.saturating_sub(i.size);
@@ -123,11 +123,14 @@ pub fn replaced(app: &App, old: &Path) {
     }
 }
 
-/// Keeps the library within the limit from Settings, by way of the recycle bin.
+/// Keeps the library within the limits from Settings, by way of the recycle bin.
 pub fn tidy(app: &App, newest: &Path) {
     let cfg = app.cfg.read().unwrap().clone();
-    if cfg.max_gb > 0 {
-        for old in excess(&list(&cfg.folder), cfg.max_gb as u64 * 1_000_000_000, &cfg.favorites, newest) {
+    if cfg.max_gb > 0 || cfg.max_days > 0 {
+        let limit = if cfg.max_gb > 0 { cfg.max_gb as u64 * 1_000_000_000 } else { u64::MAX };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let cutoff = if cfg.max_days > 0 { now.saturating_sub(cfg.max_days as u64 * 86_400_000) } else { 0 };
+        for old in excess(&list(&cfg.folder), limit, cutoff, &cfg.favorites, newest) {
             if let Err(e) = trash::delete(&old) {
                 eprintln!("{}: {e}", old.display());
             }
@@ -546,10 +549,14 @@ mod tests {
     fn only_old_clips_make_room() {
         let item = |kind: &str, n: u64| Item { path: format!("{kind}{n}").into(), name: String::new(), game: String::new(), kind: kind.into(), size: 10, time: n, seconds: None };
         let items = [item("Clips", 9), item("Recordings", 8), item("Films", 7), item("Screenshots", 6), item("Clips", 5), item("Clips", 4), item("Clips", 3)];
-        let gone = |limit| excess(&items, limit, &[PathBuf::from("Clips4")].into(), Path::new("Clips9"));
+        let gone = |limit| excess(&items, limit, 0, &[PathBuf::from("Clips4")].into(), Path::new("Clips9"));
         assert!(gone(60).is_empty());
         assert_eq!(gone(45), [PathBuf::from("Clips3"), "Clips5".into()]);
         assert_eq!(gone(0), [PathBuf::from("Clips3"), "Clips5".into(), "Recordings8".into()]);
+        let old = |cutoff, newest: &str| excess(&items, u64::MAX, cutoff, &[PathBuf::from("Clips4")].into(), Path::new(newest));
+        assert_eq!(old(8, "Clips9"), [PathBuf::from("Clips3"), "Clips5".into()], "not the favorite, the film or the screenshot");
+        assert_eq!(old(99, "Clips9"), [PathBuf::from("Clips3"), "Clips5".into(), "Recordings8".into()]);
+        assert!(old(0, "Clips9").is_empty());
     }
 
     /// Runs the real ffmpeg: capture stream in, clip out, edits out of that.

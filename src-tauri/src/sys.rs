@@ -87,6 +87,7 @@ mod win {
     use windows::{
         Wdk::Graphics::Direct3D::{D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL, D3DKMTSetProcessSchedulingPriorityClass},
         Win32::{
+            Storage::FileSystem::GetDiskFreeSpaceExW,
             Foundation::{COLORREF, CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT},
             Graphics::{
                 Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
@@ -110,6 +111,12 @@ mod win {
         },
         core::{BOOL, PCWSTR, PWSTR, w},
     };
+
+    pub fn disk_free(folder: &std::path::Path) -> Option<u64> {
+        let mut free = 0;
+        unsafe { GetDiskFreeSpaceExW(&windows::core::HSTRING::from(folder), Some(&mut free), None, None) }.ok()?;
+        Some(free)
+    }
 
     pub fn hide_console(c: &mut Command) {
         c.creation_flags(CREATE_NO_WINDOW.0);
@@ -431,6 +438,9 @@ mod stub {
         time::Duration,
     };
 
+    pub fn disk_free(_: &std::path::Path) -> Option<u64> {
+        None
+    }
     pub fn hide_console(_: &mut Command) {}
     pub fn low_priority(_: &mut Command) {}
     pub fn high_priority(_: &mut Command) {}

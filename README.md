@@ -10,6 +10,7 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 - **Titles that say what happened**: CS2 clips are named after the play, gun and map
 - **Your own hotkeys** for clip, long clip (Shift+F8, last minute), screenshot and recording
 - **Screenshots** (F9) and full **recordings** (F10)
+- **Stats**: clips per day, plays, maps and guns, every bar leads to its clips
 - **Library**: search like "3K Mirage yesterday", #tags, favorites, drag clips into your editor
 - **Sound afterwards**: game, microphone and every app are tracks of their own
 - **Editing**, off until you want it: trim, montage of several clips, slow motion, GIF, vertical 9:16, under 10 MB, save a frame

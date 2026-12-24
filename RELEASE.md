@@ -8,6 +8,15 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.11**
+- Stats: clips per day, plays, games, maps and guns. Click any bar to see its clips
+- The player lists the other clips of the same match first
+- Arrow keys walk over the clips, Enter opens one, S makes it a favorite
+- Filters stay on screen while scrolling
+- Free disk space in the sidebar, red below 10 GB
+- Settings > General > Delete old clips: to the Recycle Bin after 7, 30, 90 days or a year. Off at first, never favorites or screenshots
+- Fixed: "Watch" in the message did nothing while Settings was open
+
 **New in 0.10**
 - A card grows into the player when you open it, and shrinks back when you close it
 - The window takes its light from your clips

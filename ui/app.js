@@ -40,7 +40,7 @@ const call = async (...a) => {
 
 const time = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const span = s => s < 60 ? `${s} s` : s % 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s / 60} min`;
-const bytes = n => n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(1)} GB`;
+const bytes = n => n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(n < 1e11 ? 1 : 0)} GB`;
 
 /** "Triple Kill 2026-12-23 14-05-33" is shown as "Triple Kill"; the date has its own place. */
 const DATE = / \d{4}-\d\d-\d\d \d\d-\d\d-\d\d/;
@@ -64,7 +64,9 @@ const PAGES = [
   { id: 'gif', icon: 'film', name: 'GIFs', test: i => i.kind === 'GIFs' },
   { id: 'rec', icon: 'record', name: 'Recordings', test: i => i.kind === 'Recordings' },
 ];
-const SETTINGS = { id: 'settings' };
+const SETTINGS = { id: 'settings', name: 'Settings' }, STATS = { id: 'stats', icon: 'stats', name: 'Stats' };
+/** Settings and stats are no lists: what looks for clips from there looks in all of them. */
+const inPage = i => (page.test ?? PAGES[0].test)(i);
 page = PAGES[0];
 
 async function refresh() {
@@ -76,8 +78,12 @@ async function refresh() {
   items = list;
   if (picked) picked = picked.filter(p => items.some(i => i.path === p));
   renderNav();
-  if (page !== SETTINGS) renderLibrary();
+  if (page !== SETTINGS) draw();
+  const free = await invoke('disk_free').catch(() => null);
+  $('disk').textContent = free == null ? '' : `${bytes(items.reduce((a, i) => a + i.size, 0))} used, ${bytes(free)} free`;
+  $('disk').classList.toggle('low', free != null && free < 10e9);
 }
+const draw = () => page === SETTINGS ? renderSettings() : page === STATS ? renderStats() : renderLibrary();
 
 function renderNav() {
   const entry = (on, props, ...inner) => {
@@ -87,13 +93,14 @@ function renderNav() {
   };
   const count = n => el('small', { textContent: n || '' });
   $('nav').replaceChildren(...PAGES.filter(p => p.id === 'all' || p === page || items.some(p.test)).map(p =>
-    entry(p === page, { onclick: () => go(p) }, icon(p.icon), p.name, count(items.filter(p.test).length))));
+    entry(p === page, { onclick: () => go(p) }, icon(p.icon), p.name, count(items.filter(p.test).length))),
+    items.length ? entry(page === STATS, { onclick: () => go(STATS) }, icon('stats'), 'Stats') : '');
   const names = [...new Set(items.map(i => i.game))].sort();
   $('games').replaceChildren(...(names.length ? [el('h2', { textContent: 'Games' })] : []), ...names.map(g => {
     const of = items.filter(i => i.game === g), img = el('img', { alt: '' }), known = thumbs.get(of[0].path);
     if (known) { img.src = known; img.className = 'ready'; } else { img.dataset.path = of[0].path; queue.push(img); }
     return entry(g === game && page !== SETTINGS, { title: g, onclick: () => { const same = g === game && page !== SETTINGS; go(page === SETTINGS ? PAGES[0] : page, same ? '' : g); } },
-      img, el('span', { textContent: g }), count(of.filter(page.test ?? PAGES[0].test).length));
+      img, el('span', { textContent: g }), count(of.filter(inPage).length));
   }));
   pump();
   page === SETTINGS ? $('settings').setAttribute('aria-current', 'page') : $('settings').removeAttribute('aria-current');
@@ -109,7 +116,7 @@ function go(p, inGame = '') {
   limit = PART;
   $('view').scrollTop = 0;
   renderNav();
-  p === SETTINGS ? renderSettings() : renderLibrary();
+  draw();
   if (!calm.matches) $('view').animate({ opacity: [0, 1], translate: ['0 8px', '0 0'] }, { duration: 220, easing: 'ease-out' });
   renderPicked();
 }
@@ -216,7 +223,7 @@ function card(i) {
 
 function visible() {
   const words = $('search').value.toLowerCase().split(/\s+/), from = days && new Date().setHours(0, 0, 0, 0) - (days - 1) * 864e5;
-  const list = items.filter(i => page.test(i) && (!game || i.game === game) && i.time >= from && (!filter || isKind(i, filter)) && words.every(w => about(i).includes(w)));
+  const list = items.filter(i => inPage(i) && (!game || i.game === game) && i.time >= from && (!filter || isKind(i, filter)) && words.every(w => about(i).includes(w)));
   return SORTS[sort][1] ? list.sort(SORTS[sort][1]) : list;
 }
 const rank = i => (RANK.indexOf(tag(i)) + 1) || 99;
@@ -231,8 +238,9 @@ const SORTS = {
 const ownTags = i => label(i).toLowerCase().match(/#[\p{L}\d_-]+/gu) ?? [];
 const isKind = (i, kind) => kind === 'New' ? isNew(i) : kind[0] === '#' ? ownTags(i).includes(kind) : tag(i) === kind;
 /** What the search looks in: "3k mirage yesterday", "ak-47 december", "#funny". */
+const ISO = new Intl.DateTimeFormat('sv'), isoDay = ms => ISO.format(ms);
 const LONG = ['en', undefined].map(l => new Intl.DateTimeFormat(l, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
-const about = i => `${i.about ??= [i.name, i.game, i.kind, tag(i), ...LONG.map(f => f.format(i.time))].join(' ').toLowerCase()} ${day(i.time).toLowerCase()}`;
+const about = i => `${i.about ??= [i.name, i.game, i.kind, tag(i), isoDay(i.time), ...LONG.map(f => f.format(i.time))].join(' ').toLowerCase()} ${day(i.time).toLowerCase()}`;
 
 /** Clips made since the last time the window was opened. */
 const since = +(localStorage.visit ?? Date.now()), watched = new Set();
@@ -296,6 +304,48 @@ function renderLibrary() {
   if (list.length > limit) more.observe(end);
 }
 
+// ---------- Stats: what the titles say, counted. Every bar leads to its clips. ----------
+
+const TITLE = new RegExp(`^(?:${[...Object.keys(TAGS), 'Kill', 'Clip', 'Recording', 'Screenshot'].join('|')})\\b`);
+/** "Triple Kill with AK-47 on Dust 2": the gun and the map. Titles of your own may mean anything. */
+const gun = i => TITLE.test(i.name) ? / with (.+?)(?= on |$)/.exec(plain(i))?.[1] : null;
+const map = i => TITLE.test(i.name) ? / on (.+)$/.exec(plain(i))?.[1] : null;
+const plain = i => label(i).replace(/ ?#[\p{L}\d_-]+/gu, '').trim();
+
+const find = (words, inGame = game) => { go(PAGES[0], inGame); $('search').value = words; show(); };
+function renderStats() {
+  const from = days && new Date().setHours(0, 0, 0, 0) - (days - 1) * 864e5;
+  const list = items.filter(i => !isImage(i) && (!game || i.game === game) && i.time >= from), plays = list.filter(tag);
+  const best = plays.toSorted(SORTS.best[1])[0];
+  const tile = (name, value, note, run) => el(run ? 'button' : 'div', { className: 'tile', ...(run && { onclick: run }) }, el('small', { textContent: name }), el('b', { textContent: value }), el('small', { textContent: note }));
+
+  const span = days || 30, today = new Date(), dates = Array.from({ length: span }, (_, n) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - span + 1 + n, 12).getTime());
+  const perDay = Map.groupBy(list, i => isoDay(i.time)), of = d => perDay.get(isoDay(d))?.length ?? 0, top = Math.max(1, ...dates.map(of));
+  const says = (d, n = of(d)) => `${DAY.format(d)}: ${n} ${n === 1 ? 'clip' : 'clips'}`, read = el('output', { textContent: '' });
+  const column = d => el('button', { ariaLabel: says(d), disabled: !of(d), onclick: () => find(isoDay(d)), onmouseenter: () => { read.textContent = says(d); }, onfocus: () => { read.textContent = says(d); } }, el('i', { style: `height:${of(d) / top * 100}%` }));
+
+  const bars = (name, key, run, order) => {
+    const counts = [...Map.groupBy(list.filter(key), key)].map(([k, l]) => [k, l.length]).sort(order ?? ((a, b) => b[1] - a[1])).slice(0, 8), most = Math.max(...counts.map(c => c[1]));
+    return counts.length ? el('section', {}, el('h2', { textContent: name }), ...counts.map(([k, n]) =>
+      el('button', { className: 'count', title: `Show ${k}`, onclick: () => run(k) }, el('span', { textContent: k }), el('i', {}, el('u', { style: `width:${n / most * 100}%` })), el('b', { textContent: n })))) : null;
+  };
+  $('view').replaceChildren(
+    el('div', { className: 'head' }, el('h1', { textContent: game ? `${game} stats` : 'Stats' }), el('span', { className: 'gap' }),
+      el('select', { ariaLabel: 'Time', onchange: e => { days = +e.target.value; renderStats(); } }, ...[[0, 'Any time'], [7, 'Last 7 days'], [30, 'Last 30 days']].map(([value, text]) => el('option', { value, textContent: text, selected: days === value })))),
+    el('div', { className: 'tiles' },
+      tile('Clips', list.length, bytes(list.reduce((a, i) => a + i.size, 0))),
+      tile('Plays', plays.length, `${list.filter(i => ['PENTA', 'ACE', '4K'].includes(tag(i))).length} of them 4K or better`),
+      best ? tile('Best play', tag(best), `${label(best)}, ${ago(best.time)}`, () => { go(PAGES[0], game); openViewer(best); }) : tile('Best play', '–', 'No multi-kills yet'),
+      tile('Days with clips', perDay.size, perDay.size ? `${(list.length / perDay.size).toFixed(1)} clips a day` : 'Nothing in this time')),
+    el('section', { className: 'days' }, el('h2', {}, `Clips per day, last ${span} days`, read),
+      el('div', { className: 'columns', onmouseleave: () => { read.textContent = ''; } }, el('small', { className: 'top', textContent: top }), ...dates.map(column)),
+      el('div', { className: 'axis' }, ...[dates[0], dates[span >> 1], dates.at(-1)].map(d => el('small', { textContent: day(d) })))),
+    el('div', { className: 'lists' },
+      bars('Plays', tag, k => { go(PAGES[0], game); filter = k; show(); }, (a, b) => RANK.indexOf(a[0]) - RANK.indexOf(b[0])),
+      game ? null : bars('Games', i => i.game, k => go(PAGES[0], k)),
+      bars('Maps', map, k => find(k)), bars('Guns', gun, k => find(k))));
+}
+
 // ---------- Picking several clips ----------
 
 function pick(i) {
@@ -352,7 +402,7 @@ $('picked-montage').onclick = async e => {
 };
 $('search').oninput = () => {
   if ($('viewer').open) $('viewer').close();
-  if (page === SETTINGS) { const text = $('search').value; go(PAGES[0]); $('search').value = text; }
+  if (!page.test) { const text = $('search').value; go(PAGES[0]); $('search').value = text; }
   show();
 };
 
@@ -398,6 +448,16 @@ $('menu').onkeydown = e => {
 let video = null;
 const range = { start: 0, end: 0 };
 
+/** The others from the same game with never more than half an hour in between, oldest first. */
+function sameMatch(i) {
+  const of = items.filter(x => x.game === i.game && !isImage(x)).sort((a, b) => a.time - b.time), at = of.indexOf(i);
+  if (at < 0) return [];
+  let from = at, to = at;
+  while (from > 0 && of[from].time - of[from - 1].time < 18e5) from--;
+  while (to < of.length - 1 && of[to + 1].time - of[to].time < 18e5) to++;
+  return of.slice(from, to + 1).filter(x => x !== i);
+}
+
 function openViewer(i) {
   current = i;
   watched.add(i.path);
@@ -408,10 +468,11 @@ function openViewer(i) {
   $('v-close').lastElementChild.textContent = game || page.name;
   // What comes after this one, then what came before.
   const list = visible(), at = list.findIndex(x => x.path === i.path);
-  $('v-more').replaceChildren(...[...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].slice(0, 40).map(x =>
-    el('button', { className: 'next', title: x.name, onclick: () => openViewer(x) },
+  const match = sameMatch(i), rest = [...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].filter(x => !match.includes(x)).slice(0, 40);
+  const next = x => el('button', { className: 'next', title: x.name, onclick: () => openViewer(x) },
       el('span', { className: 'thumb' }, picture(x), isImage(x) ? null : el('span', { className: 'long', textContent: time(x.seconds) }), tag(x) ? el('span', { className: 'tag', textContent: tag(x) }) : null),
-      el('span', {}, el('b', { textContent: label(x) }), el('small', { textContent: x.game }), el('small', { textContent: ago(x.time) })))));
+      el('span', {}, el('b', { textContent: label(x) }), el('small', { textContent: x.game }), el('small', { textContent: ago(x.time) })));
+  $('v-more').replaceChildren(...[['Same match', match], ['More clips', rest]].flatMap(([name, l]) => l.length ? [el('h2', { textContent: name }), ...l.map(next)] : []));
   document.querySelector('.v-side').scrollTop = 0;
   $('v-fav').classList.toggle('on', isFavorite(i));
   $('v-prev').disabled = !neighbor(-1);
@@ -668,8 +729,24 @@ $('v-export').onclick = async () => {
   }
 };
 $('viewer').onclose = () => { release(); glow(); $('stage').replaceChildren(); refresh(); };
+/** Arrow keys walk over the cards. */
+function browse(e) {
+  const way = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -2, ArrowDown: 2 }[e.key];
+  if (!way || !page.test || e.target.matches('input, select, textarea') && !(e.key === 'ArrowDown' && e.target === $('search'))) return;
+  const all = [...document.querySelectorAll('.clip')], at = all.indexOf(document.activeElement);
+  let to = all[at + way];
+  if (at < 0) to = all[0];
+  else if (Math.abs(way) === 2) {
+    // The nearest one in the next row, also when that row belongs to another day.
+    const here = all[at].getBoundingClientRect(), below = r => (r.top - here.top) * way > 9;
+    const rows = (way > 0 ? all.slice(at + 1, at + 40) : all.slice(Math.max(at - 40, 0), at).reverse()).map(c => [c, c.getBoundingClientRect()]).filter(([, r]) => below(r));
+    to = rows.filter(([, r]) => Math.abs(r.top - rows[0][1].top) < 9).sort((a, b) => Math.abs(a[1].left - here.left) - Math.abs(b[1].left - here.left))[0]?.[0];
+  }
+  if (to) { e.preventDefault(); to.focus(); to.scrollIntoView({ block: 'nearest' }); }
+}
 document.onkeydown = e => {
   if (e.key === 'f' && e.ctrlKey || e.key === '/' && !e.target.matches('input, textarea')) { e.preventDefault(); $('search').select(); return; }
+  if (!$('viewer').open && !$('menu').matches(':popover-open')) return browse(e);
   if (!$('viewer').open || e.target.matches('#v-name, #v-text, #search, select')) return;
   if (e.key === 'Escape') return document.fullscreenElement ? document.exitFullscreen() : leave();
   const seek = { ArrowLeft: -5, ArrowRight: 5 }[e.key], frame = { ',': -1, '.': 1 }[e.key], way = { PageUp: -1, PageDown: 1 }[e.key];
@@ -679,6 +756,7 @@ document.onkeydown = e => {
   if (way) { e.preventDefault(); move(way); }
   else if (size != null) zoom(view.z * size);
   else if (e.key === 'f') fullScreen();
+  else if (e.key === 's') $('v-fav').click();
   else if (e.key === 'Delete') $('v-delete').click();
   else if (!video) return;
   else if (e.key === ' ' && !e.target.matches('button')) { e.preventDefault(); playPause(); }
@@ -823,7 +901,7 @@ async function renderSettings() {
     group(hotkey('clip', 'Save clip'), hotkey('long', 'Save long clip'), hotkey('screenshot', 'Screenshot'), hotkey('record', 'Start or stop recording'), hotkey('bookmark', 'Bookmark a moment')),
     el('p', { className: 'note', textContent: 'Click a key, then press the new one, alone or with Ctrl, Alt or Shift. Backspace removes it, Esc cancels.' }),
     title('In the app'),
-    group(...[['Search', 'Ctrl F'], ['Play or pause', 'Space'], ['5 seconds back or forward', '← →'], ['One frame back or forward', ', .'], ['Next kill or bookmark', 'N'], ['Full screen', 'F'], ['Zoom', '+ − 0'], ['Mute', 'M'], ['Newer or older clip', 'PgUp PgDn'], ['Delete', 'Del']]
+    group(...[['Search', 'Ctrl F'], ['Walk over the clips', '← → ↑ ↓'], ['Favorite', 'S'], ['Play or pause', 'Space'], ['5 seconds back or forward', '← →'], ['One frame back or forward', ', .'], ['Next kill or bookmark', 'N'], ['Full screen', 'F'], ['Zoom', '+ − 0'], ['Mute', 'M'], ['Newer or older clip', 'PgUp PgDn'], ['Delete', 'Del']]
       .map(([text, keys]) => row(text, el('span', { className: 'keys' }, ...keys.split(' ').map(k => el('kbd', { textContent: k }))), null))),
 
     title('Games'), games,
@@ -842,6 +920,11 @@ async function renderSettings() {
         set({ maxGb: +e.target.value });
         if (+e.target.value && items.reduce((a, i) => a + i.size, 0) > e.target.value * 1e9) toast('Your library is bigger than that. The oldest files move to the Recycle Bin after your next clip.');
       } }, ...[0, 10, 25, 50, 100, 250, 500, 1000].map(n => el('option', { value: n, textContent: n ? `${n} GB` : 'No limit', selected: config.maxGb === n }))), 'Then the oldest clips and recordings move to the Recycle Bin. Never favorites or screenshots.'),
+      row('Delete old clips', el('select', { ariaLabel: 'Delete old clips', onchange: e => {
+        const n = +e.target.value, old = n ? items.filter(i => ['Clips', 'Recordings'].includes(i.kind) && !isFavorite(i) && i.time < Date.now() - n * 864e5).length : 0;
+        set({ maxDays: n });
+        if (old) toast(`${old} ${old === 1 ? 'clip is' : 'clips are'} older than that and will move to the Recycle Bin after your next clip.`);
+      } }, ...[[0, 'Never'], [7, 'After 7 days'], [30, 'After 30 days'], [90, 'After 90 days'], [365, 'After a year']].map(([value, text]) => el('option', { value, textContent: text, selected: config.maxDays === value }))), 'Clips and recordings, to the Recycle Bin. Never favorites or screenshots.'),
       switchRow('Sound when a clip is saved', 'sound', null, true),
       ...(config.sound ? [
         switchRow('Sound for auto clips', 'autoSound', 'Off: only when you press a key'),

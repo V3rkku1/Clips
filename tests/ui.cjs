@@ -24,7 +24,7 @@ function mock() {
     { ...item('Screenshot 2026-12-10 20-00-00', 'Hades', 'Screenshots', noon - 12 * 24 * hour, null, 1), path: 'C:\\V\\Hades\\Screenshots\\s.png' },
   ];
   let bin = [];
-  const config = { folder: 'C:\\V', enabled: true, desktop: false, seconds: 15, longSeconds: 60, fps: 60, height: 0, hevc: false, quality: 1, stretch: true, aspect: 'auto', cursor: false, allAudio: false, gameVolume: 1, apps: {}, mic: false, micDevice: '', micVolume: 1, before: 10, after: 4, arcade: false, cs2On: true, cs2: ['double'], valorantOn: true, valorant: ['double'], lolOn: true, lol: ['triple'], hotkeys: { clip: 'F8', long: 'Shift+F8', screenshot: 'F9', record: 'F10', bookmark: 'Ctrl+F8' }, games: {}, sound: true, autoSound: true, soundName: '', popup: true, maxGb: 0, autostart: false, favorites: [] };
+  const config = { folder: 'C:\\V', enabled: true, desktop: false, seconds: 15, longSeconds: 60, fps: 60, height: 0, hevc: false, quality: 1, stretch: true, aspect: 'auto', cursor: false, allAudio: false, gameVolume: 1, apps: {}, mic: false, micDevice: '', micVolume: 1, before: 10, after: 4, arcade: false, cs2On: true, cs2: ['double'], valorantOn: true, valorant: ['double'], lolOn: true, lol: ['triple'], hotkeys: { clip: 'F8', long: 'Shift+F8', screenshot: 'F9', record: 'F10', bookmark: 'Ctrl+F8' }, games: {}, sound: true, autoSound: true, soundName: '', popup: true, maxGb: 0, maxDays: 0, autostart: false, favorites: [] };
   const answers = {
     state: () => ({ version: '1.0.0', config: structuredClone(config), status: { game: 'Counter-Strike 2', buffering: true, encoder: 'h264_nvenc', gpu: true, height: 1440, recording: false, error: null } }),
     list_items: () => structuredClone(db),
@@ -36,6 +36,7 @@ function mock() {
     delete_item: a => { bin.push(...db.filter(i => i.path === a.path)); db.splice(db.findIndex(i => i.path === a.path), 1); },
     restore_items: a => { db.push(...bin.filter(i => a.paths.includes(i.path))); db.sort((x, y) => y.time - x.time); },
     rename_item: a => { const i = db.find(i => i.path === a.path); i.path = i.path.replace(i.name, a.name); i.name = a.name; return i.path; },
+    disk_free: () => window.free ?? 200e9,
     devices: () => ({ apps: [], mics: [], programs: [] }),
     check_update: () => window.update ?? null,
     split_tracks: () => ['pic-1', 'pic-2'],
@@ -295,6 +296,67 @@ test('the recorder strip and what it announces', async () => {
   await until(cards, 7);
   await button('Watch').click();
   assert.equal(await p.inputValue('#v-name'), 'Quad Kill');
+});
+
+test('stats count what the titles say, and lead to the clips', async () => {
+  await p.evaluate(() => { db.push({ ...db[0], name: 'Triple Kill with AK-47 on Dust 2 #big 2026-12-22 10-00-00', path: 'C:\\V\\x.mp4', time: db[3].time }, { ...db[4], name: 'Fun with friends on Discord', path: 'C:\\V\\y.mp4' }); return refresh(); });
+  const open = async () => { await p.locator('nav button', { hasText: 'Stats' }).click(); await p.locator('.tiles').waitFor(); };
+  const counts = async name => Object.fromEntries((await p.locator('.lists section', { has: p.getByRole('heading', { name }) }).locator('.count').evaluateAll(l => l.map(b => [b.children[0].textContent, +b.children[2].textContent]))));
+  await open();
+  await shot('stats');
+  assert.deepEqual(await p.locator('.tile b').allTextContents(), ['8', '4', 'ACE', '3']);
+  assert.deepEqual(await counts('Maps'), { 'Dust 2': 2, Mirage: 1 });
+  assert.deepEqual(await counts('Guns'), { 'M4A1-S': 1, 'AK-47': 1 });
+  assert.deepEqual(await counts('Plays'), { ACE: 1, '3K': 2, '2K': 1 });
+  await p.getByLabel('Time').selectOption('7');
+  assert.equal(await p.locator('.tile b').first().textContent(), '7');
+  await p.locator('.count', { hasText: 'Dust 2' }).click();
+  assert.equal(await cards(), 2);
+  await open();
+  await p.locator('.columns button').last().click();
+  assert.equal(await cards(), 2, 'the clips of today');
+  await open();
+  await p.locator('.count', { hasText: '3K' }).click();
+  assert.equal(await cards(), 2);
+  await open();
+  await p.locator('#games button', { hasText: 'VALORANT' }).click();
+  assert.equal(await p.locator('.tile b').first().textContent(), '2');
+  await p.locator('button.tile').click();
+  assert.equal(await p.inputValue('#v-name'), 'Triple Kill');
+});
+
+test('arrow keys walk over the cards', async () => {
+  const at = () => p.evaluate(() => [...document.querySelectorAll('.clip')].indexOf(document.activeElement));
+  for (const [key, want] of [['ArrowRight', 0], ['ArrowRight', 1], ['ArrowDown', 3], ['ArrowRight', 4], ['ArrowDown', 5], ['ArrowUp', 2], ['ArrowUp', 0]]) {
+    await p.keyboard.press(key);
+    assert.equal(await at(), want, `${key} to ${want}`);
+  }
+  await p.keyboard.press('Enter');
+  await p.locator('#viewer[open]').waitFor();
+  await p.keyboard.press('s');
+  await until(async () => (await last('set_config'))?.config.favorites.length, 1);
+});
+
+test('clips of the same match come first in the player', async () => {
+  await p.evaluate(() => { for (const [n, min] of [[1, 10], [2, 35], [3, 90]]) db.push({ ...db[1], name: `Double Kill ${n}`, path: `C:\\V\\m${n}.mp4`, time: db[1].time - min * 6e4 }); db.sort((a, b) => b.time - a.time); return refresh(); });
+  await watch(1);
+  assert.deepEqual(await p.locator('.v-side h2').allTextContents(), ['Same match', 'More clips']);
+  assert.deepEqual(await p.locator('.next b').evaluateAll(l => l.slice(0, 2).map(b => b.textContent)), ['Double Kill 2', 'Double Kill 1']);
+});
+
+test('disk space, and old clips are deleted only when asked', async () => {
+  await until(() => p.textContent('#disk'), '660 MB used, 200 GB free');
+  await p.evaluate(() => { free = 3e9; db.pop(); return refresh(); });
+  await until(() => p.evaluate(() => document.getElementById('disk').className), 'low');
+  await p.click('#settings');
+  await p.getByRole('tab', { name: 'General' }).click();
+  await p.getByLabel('Delete old clips').selectOption('7');
+  await until(async () => (await last('set_config'))?.config.maxDays, 7);
+  await p.getByText('1 clip is older than that').waitFor();
+  // A clip can be watched from any page.
+  await p.evaluate(() => heard.saved({ payload: db[1].path }));
+  await button('Watch').click();
+  await p.locator('#viewer[open]').waitFor();
 });
 
 test('nothing recorded yet', async () => {

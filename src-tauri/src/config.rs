@@ -56,6 +56,8 @@ pub struct Config {
     pub popup: bool,
     /// Library limit in GB, 0 for none.
     pub max_gb: u32,
+    /// Clips older than this many days are removed, 0 for never.
+    pub max_days: u32,
     pub autostart: bool,
     pub favorites: BTreeSet<PathBuf>,
 }
@@ -114,6 +116,7 @@ impl Default for Config {
             sound_name: String::new(),
             popup: true,
             max_gb: 0,
+            max_days: 0,
             autostart: false,
             favorites: BTreeSet::new(),
         }

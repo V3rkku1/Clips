@@ -258,6 +258,11 @@ fn list_items(app: Shared) -> Vec<Item> {
 }
 
 #[tauri::command(async)]
+fn disk_free(app: Shared) -> Option<u64> {
+    sys::disk_free(&app.cfg.read().unwrap().folder)
+}
+
+#[tauri::command(async)]
 fn thumbnail(app: Shared, path: PathBuf) -> Reply<PathBuf> {
     library::owned(&app, &path).and_then(|p| library::thumbnail(&app, &p, false)).map_err(text)
 }
@@ -517,7 +522,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, restore_items, export_item, copy_items, drag_items, reveal, set_sound, play_sound, check_update, open_releases, devices, setup_cs2
+            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, disk_free, thumbnail, filmstrip, rename_item, delete_item, restore_items, export_item, copy_items, drag_items, reveal, set_sound, play_sound, check_update, open_releases, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")
