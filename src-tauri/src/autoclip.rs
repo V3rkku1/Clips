@@ -627,6 +627,7 @@ struct Entry {
     first: Instant,
     seen: Instant,
     times: u32,
+    back: bool,
 }
 
 /// Turns rows that stay on screen for seconds into kills (true) and deaths (false) that happen once,
@@ -653,15 +654,16 @@ impl Feed {
             let entry = match known {
                 Some(i) => &mut self.0[i],
                 None => {
-                    self.0.push(Entry { row: *row, first: now, seen: now, times: 0 });
+                    self.0.push(Entry { row: *row, first: now, seen: now, times: 0, back: false });
                     self.0.last_mut().unwrap()
                 }
             };
             entry.row = *row;
             entry.seen = now;
             entry.times += 1;
+            entry.back |= row.back;
             // Three sightings: not a row sliding in, not scenery passing by.
-            if entry.times == 3 {
+            if entry.times == 3 && !entry.back {
                 out.push((row.kill, entry.first));
             }
         }
@@ -818,7 +820,7 @@ mod tests {
         let mut f = Feed::default();
         let t = Instant::now();
         let mut look = |ms, rows: &[(bool, usize, usize)]| {
-            let rows: Vec<_> = rows.iter().map(|&(kill, split, top)| Row { kill, split, top }).collect();
+            let rows: Vec<_> = rows.iter().map(|&(kill, split, top)| Row { kill, split, top, back: false }).collect();
             f.update(&rows, t + Duration::from_millis(ms)).into_iter().map(|k| k.0).collect::<Vec<_>>()
         };
         assert!(look(0, &[(true, 350, 28)]).is_empty());
@@ -855,6 +857,14 @@ mod tests {
         for ms in [23_000, 23_250, 23_500] {
             assert!(look(ms, &[(true, 340, 28)]).is_empty(), "still one kill");
         }
+        // Phoenix in his ultimate, the ring seen only once.
+        for (ms, back) in [(26_000, false), (26_250, true), (26_500, false), (26_750, false)] {
+            assert!(f.update(&[Row { kill: true, split: 328, top: 80, back }], t + Duration::from_millis(ms)).is_empty());
+        }
+        let mut look = |ms, rows: &[(bool, usize, usize)]| {
+            let rows: Vec<_> = rows.iter().map(|&(kill, split, top)| Row { kill, split, top, back: false }).collect();
+            f.update(&rows, t + Duration::from_millis(ms)).into_iter().map(|k| k.0).collect::<Vec<_>>()
+        };
         // Flickers of scenery, then a real kill.
         for ms in [30_000, 30_250, 33_000] {
             assert!(look(ms, &[(true, 366, 54)]).is_empty());

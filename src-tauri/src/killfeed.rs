@@ -31,6 +31,8 @@ pub struct Row {
     /// Where the two team colors meet. Depends on the victim's name, so it tells rows apart.
     pub split: usize,
     pub top: usize,
+    /// The victim is not dead: Phoenix comes back from his ultimate.
+    pub back: bool,
 }
 
 /// How often a color occurs in each column of any band of lines.
@@ -104,7 +106,21 @@ pub fn own_rows(rgb: &[u8], w: usize) -> Vec<Row> {
         }
     }
     rows.sort_by_key(|r| r.top);
+    rows.iter_mut().for_each(|r| r.back = ring(rgb, w, r));
     rows
+}
+
+/// Whether there is a white ring in front of the victim's name. It is higher than the row, unlike guns and letters.
+fn ring(rgb: &[u8], w: usize, row: &Row) -> bool {
+    let white = |cx: usize, cy: usize, radius: f32| {
+        let on = |i: &i32| {
+            let (sin, cos) = (*i as f32 * std::f32::consts::TAU / 24.0).sin_cos();
+            let (x, y) = ((cx as f32 + radius * cos).round() as usize, (cy as f32 + radius * sin).round() as usize);
+            x < w && y < HEIGHT && rgb[(y * w + x) * 3..][..3].iter().all(|c| *c > 150)
+        };
+        (0..24).filter(on).count()
+    };
+    (row.split + 12..row.split + 26).any(|x| (row.top + 7..row.top + 16).any(|y| white(x, y, 13.0) >= 20 && white(x, y, 9.5) <= 8))
 }
 
 fn own_row(yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -> Option<(u32, Row)> {
@@ -147,7 +163,7 @@ fn own_row(yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -
             near(*left) >= 4 && portrait && text > 30 && count(&t[left + 30..split]) * 10 >= text * 3
         };
         if let Some(sum) = edges.filter(mine).map(|l| (l..(l + PORTRAIT).min(w)).map(|x| yellow_at(x) as u32).sum()).max() {
-            return Some((sum, Row { kill: true, split, top }));
+            return Some((sum, Row { kill: true, split, top, back: false }));
         }
     }
     let split = cut(&r, &t);
@@ -155,7 +171,7 @@ fn own_row(yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -
     let framed = frame.clone().filter(|x| yellow_at(*x) >= 7).count();
     let name = split + 1..end - 36;
     if count(&r[..split]) >= 14 && count(&t[split..]) >= 14 && framed >= 8 && !name.is_empty() && count(&t[name]) >= 12 {
-        return Some((frame.map(|x| yellow_at(x) as u32).sum(), Row { kill: false, split, top }));
+        return Some((frame.map(|x| yellow_at(x) as u32).sum(), Row { kill: false, split, top, back: false }));
     }
     None
 }
@@ -212,6 +228,16 @@ mod tests {
         }
         assert!(own_rows(&img, W).is_empty());
 
+        // Phoenix in his ultimate: a ring in front of his name.
+        let mut img = [90u8, 85, 80].repeat(W * HEIGHT);
+        row(&mut img, 54, 170, 328, [TEAL, RED], Some(true));
+        row(&mut img, 80, 170, 366, [TEAL, RED], Some(true));
+        for i in 0..400 {
+            let (sin, cos) = (i as f32 / 60.0).sin_cos();
+            fill(&mut img, (345.5 + 12.5 * cos) as usize, (64.5 + 12.5 * sin) as usize, 2, 2, [255; 3]);
+        }
+        assert_eq!(own_rows(&img, W).iter().map(|r| r.back).collect::<Vec<_>>(), [true, false]);
+
         // A teammate's kill in front of a yellow wall.
         let mut img = YELLOW.repeat(W * HEIGHT);
         row(&mut img, 28, 150, 350, [TEAL, RED], None);
@@ -246,7 +272,7 @@ mod tests {
                 println!("{} watching", f.file_stem().unwrap().display());
             }
             for r in own_rows(&rgb, W) {
-                println!("{} {} {} {}", f.file_stem().unwrap().display(), r.kill, r.split, r.top);
+                println!("{} {} {} {} {}", f.file_stem().unwrap().display(), r.kill, r.split, r.top, r.back);
             }
         }
     }

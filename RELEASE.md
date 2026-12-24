@@ -8,8 +8,9 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
-**Fixed in 0.11.3**
+**Fixed in 0.11.4**
 - One kill was clipped as "Double Kill":
+  - VALORANT: Phoenix shot during his ultimate counted as a kill, although he comes back. Your own Phoenix ultimate no longer counts as a death either
   - VALORANT: yellow flowers or leaves behind a teammate's line in the kill feed could make it look like yours
   - VALORANT: in the first round, kills of a teammate you watched after dying could count as yours
   - VALORANT: a kill that ended the round was counted together with the first kill of the next round
