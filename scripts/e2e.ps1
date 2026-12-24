@@ -83,6 +83,18 @@ function Save-Screen($name) {
   [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
   $bmp.Save("$out\$name.png")
 }
+# Memory and processor use of the app, the recorder and the window. The build server has no graphics card, so ffmpeg encodes on the processor there.
+function Show-Load($state, $seconds = 10) {
+  $names = 'clips', 'ffmpeg', 'msedgewebview2'
+  $before = @{}; Get-Process $names -ErrorAction SilentlyContinue | ForEach-Object { $before[$_.Id] = $_.TotalProcessorTime.TotalSeconds }
+  Start-Sleep $seconds
+  foreach ($p in Get-Process $names -ErrorAction SilentlyContinue | Group-Object Name) {
+    $mb = ($p.Group | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB
+    $cpu = ($p.Group | ForEach-Object { $_.TotalProcessorTime.TotalSeconds - $before[$_.Id] } | Measure-Object -Sum).Sum / $seconds
+    "LOAD {0}: {1} {2:n0} MB, {3:p1} of one core" -f $state, $p.Name, $mb, $cpu | Out-Host
+    if ($p.Name -eq 'clips' -and ($mb -gt 40 -or $cpu -gt .1)) { throw 'Clips is not light any more' }
+  }
+}
 function Send-Kills($n, $mode = 'competitive') {
   $body = @{ provider = @{ steamid = '1' }; map = @{ phase = 'live'; mode = $mode; name = 'de_mirage' }; player = @{ steamid = '1'; team = 'CT'; state = @{ round_kills = $n; round_killhs = 0 }; match_stats = @{ deaths = 0; mvps = 0 }; weapons = @{ weapon_0 = @{ name = 'weapon_ak47'; type = 'Rifle'; state = 'active' } } } } | ConvertTo-Json -Depth 5
   Invoke-WebRequest http://127.0.0.1:38476 -Method Post -Body $body -UseBasicParsing | Out-Null
@@ -98,13 +110,13 @@ public struct Box { public int Left, Top, Right, Bottom; }
 $app = Start-Process $Exe -ArgumentList '--hidden' -PassThru -RedirectStandardError "$out\app.log"
 $games = @()
 try {
+  Start-Sleep 5
+  Show-Load 'no game'
   "--- CS2"
   $games += $g = Start-Process $cs2 -PassThru
   Start-Sleep 14
   Save-Screen cs2
-  $cpu = (Get-Process clips).CPU; Start-Sleep 5
-  Get-Process clips, ffmpeg -ErrorAction SilentlyContinue | Select-Object Name, @{n='MB'; e={[int]($_.PrivateMemorySize64 / 1MB)}}, CPU | Out-Host
-  "clips.exe CPU while buffering: {0:p2} of one core" -f (((Get-Process clips).CPU - $cpu) / 5) | Out-Host
+  Show-Load 'CS2'
 
   $watch = [Diagnostics.Stopwatch]::StartNew()
   [Win.Keys]::keybd_event(0x77, 0, 0, 0); [Win.Keys]::keybd_event(0x77, 0, 2, 0)
@@ -124,7 +136,9 @@ try {
 
   "--- VALORANT"
   $games += $g = Start-Process $val -ArgumentList feed -PassThru
-  Start-Sleep 20
+  Start-Sleep 5
+  Show-Load 'VALORANT'
+  Start-Sleep 5
   Save-Screen valorant
   $double = Wait-File 'Double Kill 20*.mp4' 25 # date right after: no map left over from CS2
   $g.Kill()
@@ -153,9 +167,11 @@ try {
       [Win.Keys]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # WM_CLOSE
       Start-Sleep 2
       if ([Win.Keys]::IsWindowVisible([Win.Keys]::FindWindow([IntPtr]::Zero, 'Clips'))) { throw 'The window did not close' }
+      if ($round -eq 4) { Show-Load 'window closed again' }
     }
   }
   Save-Screen window
+  Show-Load 'window open'
 
   "--- Drag a clip into another program"
   $dropped = "$out\dropped.txt"
