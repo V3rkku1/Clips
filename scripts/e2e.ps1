@@ -163,7 +163,7 @@ try {
   Start-Sleep 2
   $r = New-Object Win.Keys+Box
   [Win.Keys]::GetWindowRect($w, [ref]$r) | Out-Null
-  $x = $r.Left + 224 + 24 + 100; $y = $r.Top + 270 # the first card, the second is 240 or more to the right
+  $x = $r.Left + 224 + 24 + 100; $y = $r.Top + 340 # the middle of the first card, the second is 240 or more to the right
   $moveTo = { param($x, $y) [Windows.Forms.Cursor]::Position = New-Object Drawing.Point $x, $y; [Win.Keys]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
   $press = { [Win.Keys]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200 }
   $release = { [Win.Keys]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 300 }
