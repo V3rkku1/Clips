@@ -153,6 +153,8 @@ fn grab(c: &mut Command, input: u32, s: &Source, fps: u32, cursor: bool) -> Stri
     let cursor = cursor as u8;
     if NO_D3D.load(Ordering::Relaxed) {
         let (x, y) = (s.origin.0 + s.x as i32, s.origin.1 + s.y as i32);
+        // Its pictures turn from bgr0 to bgra when something on screen has alpha. New filters for that would shift the time.
+        c.args(["-reinit_filter", "0"]);
         c.args(["-f", "gdigrab", "-framerate", &fps.to_string(), "-draw_mouse", &cursor.to_string()]);
         c.args(["-offset_x", &x.to_string(), "-offset_y", &y.to_string(), "-video_size", &format!("{}x{}", s.w, s.h), "-i", "desktop"]);
         return format!("[{input}:v]null");

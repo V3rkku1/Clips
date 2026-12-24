@@ -10,6 +10,7 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **New in 0.5.3**
 - VALORANT: kills after a revive count again. Clips sees that you no longer watch a teammate. Not yet for a revive so quick that no teammate was shown
+- Fixed: without a usable GPU, clips could run seconds late and end before the last kill
 
 **New in 0.5.2**
 - Fixed: a 3K clip could miss the first kills. Clips now start before the first kill of the streak, up to a minute back
