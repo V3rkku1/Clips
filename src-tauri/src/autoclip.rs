@@ -899,6 +899,9 @@ mod tests {
         assert_eq!(r.event(true, Some((6, 6)), at(100)), ["kill"]);
         assert_eq!(r.event(true, Some((6, 6)), at(140)), ["kill"], "next round");
         assert_eq!(r.event(true, Some((6, 6)), at(180)), ["kill", "double"], "late in that same round");
+        r.1.see(Some((7, 6)), at(182));
+        assert_eq!(r.event(true, Some((7, 6)), at(186)), ["kill", "triple"], "after the bell");
+        assert_eq!(r.event(true, Some((7, 6)), at(225)), ["kill"], "and the next round");
         // The Riot Client sends a score that never moves.
         let mut r = new();
         r.event(true, Some((0, 0)), at(0));
