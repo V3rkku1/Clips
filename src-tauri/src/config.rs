@@ -67,11 +67,12 @@ pub struct Hotkeys {
     pub long: String,
     pub screenshot: String,
     pub record: String,
+    pub bookmark: String,
 }
 
 impl Default for Hotkeys {
     fn default() -> Self {
-        Hotkeys { clip: "F8".into(), long: "Shift+F8".into(), screenshot: "F9".into(), record: "F10".into() }
+        Hotkeys { clip: "F8".into(), long: "Shift+F8".into(), screenshot: "F9".into(), record: "F10".into(), bookmark: "Ctrl+F8".into() }
     }
 }
 

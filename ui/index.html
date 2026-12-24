@@ -31,6 +31,7 @@
   <symbol id="i-next-frame" viewBox="0 0 20 20"><path d="M15 5v10M5.500 5v10L12 10z"/></symbol>
   <symbol id="i-plus" viewBox="0 0 20 20"><path d="M10 5v10M5 10h10"/></symbol>
   <symbol id="i-minus" viewBox="0 0 20 20"><path d="M5 10h10"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 20 20"><path d="M6 3.500h8v13l-4-3-4 3z"/></symbol>
   <symbol id="i-film" viewBox="0 0 20 20"><path d="M3 4.500h14v11H3zM7.700 4.500v11M12.300 4.500v11"/></symbol>
 </svg>
 
@@ -58,6 +59,7 @@
     <span id="aim"><b id="aim-text"></b></span>
   </button>
   <div id="deck-buttons">
+    <button class="icon" data-capture="bookmark" title="Bookmark this moment" aria-label="Bookmark this moment"><svg><use href="#i-flag"/></svg></button>
     <button class="icon" data-capture="screenshot" title="Screenshot" aria-label="Screenshot"><svg><use href="#i-camera"/></svg></button>
     <button class="icon" id="rec" data-capture="record" title="Record" aria-label="Start or stop recording"><svg><use href="#i-record"/></svg></button>
     <button id="live-key" title="Change the clip key"></button>
@@ -135,6 +137,7 @@
         </select>
         <input type="text" id="v-text" maxlength="60" placeholder="Text on the video" aria-label="Text on the video">
         <label id="v-crop" hidden><input type="checkbox" class="switch" checked>Save zoomed in</label>
+        <label id="v-replace"><input type="checkbox" class="switch">Replace the original</label>
         <button class="primary" id="v-export">Save copy</button>
       </div>
       <div id="v-tracks"></div>
@@ -146,7 +149,7 @@
   </div>
 </dialog>
 
-<div id="toast" role="status" popover="manual"></div>
+<div id="toast" popover="manual"><span role="status"></span><button hidden></button></div>
 <script src="app.js"></script>
 </body>
 </html>

@@ -123,6 +123,31 @@ pub fn tidy(app: &App, newest: &Path) {
     }
 }
 
+/// Puts `new` where `old` is, with the date of `old`, which goes to the recycle bin.
+pub fn replace(old: &Path, new: &Path) -> Result<()> {
+    let time = old.metadata()?.modified()?;
+    trash::delete(old)?;
+    fs::rename(new, old)?;
+    // Only decides the place in the library.
+    let _ = fs::File::options().write(true).open(old).and_then(|f| f.set_modified(time));
+    Ok(())
+}
+
+/// Brings files of the library back from the recycle bin.
+pub fn restore(root: &Path, paths: &[PathBuf]) -> Result<()> {
+    let mut bin = trash::os_limited::list()?;
+    bin.sort_by_key(|i| std::cmp::Reverse(i.time_deleted));
+    let mut back = Vec::new();
+    for path in paths {
+        if !path.starts_with(root) || path.components().any(|c| c == std::path::Component::ParentDir) {
+            bail!("Not a file in your library");
+        }
+        let at = bin.iter().position(|i| i.original_path() == *path).context("It is no longer in the Recycle Bin")?;
+        back.push(bin.remove(at));
+    }
+    Ok(trash::os_limited::restore_all(back)?)
+}
+
 /// Length from the mp4 header, which `+faststart` puts at the front of the file.
 fn duration(path: &Path) -> Option<f64> {
     let mut head = Vec::new();
@@ -225,7 +250,7 @@ fn zoom([x, y, w, h]: [f64; 4]) -> Result<String> {
 }
 
 /// What a clip knows about itself, written into its comment field when it was saved.
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub struct Details {
     /// Seconds before the end, and the event.
     pub moments: Vec<(f32, String)>,
@@ -308,7 +333,13 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         fs::write(&words, e.text.lines().next().unwrap_or("").chars().take(60).collect::<String>())?;
     }
     c.args(["-ss", &format!("{:.3}", e.start), "-to", &format!("{:.3}", e.end), "-i"]).arg(path);
-    c.args(["-map_metadata", "-1"]); // its moments are at other times now
+    let was = details(path).unwrap_or_default();
+    let speed = if e.slow { 2.0 } else { 1.0 };
+    let from_end = duration(path).unwrap_or(e.end) - e.end;
+    let moments = was.moments.iter().map(|(ago, id)| ((*ago as f64 - from_end) * speed, id)).filter(|(ago, _)| (0.0..=length * speed).contains(ago));
+    let moments = moments.map(|(ago, id)| format!("{ago:.2}={id}")).collect::<Vec<_>>().join(",");
+    let mut tracks = Vec::new();
+    c.args(["-map_metadata", "-1"]);
     let sound = !e.mute && !e.gif;
     let slow_sound = e.slow && sound && has_sound(path);
     let remix = e.volumes.as_ref().filter(|v| sound && !v.is_empty());
@@ -353,7 +384,8 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         } else {
             c.args(["-map", "0:v:0", "-c:a", "copy"]);
             if sound {
-                c.args(["-map", "0:a?"]).args(labels(&details(path)?.tracks, ""));
+                c.args(["-map", "0:a?"]);
+                tracks = was.tracks;
             }
         }
     }
@@ -361,7 +393,7 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         c.arg("-an");
     }
     if !e.gif {
-        c.args(["-movflags", "+faststart"]);
+        c.args(labels(&tracks, &moments)).args(["-movflags", "+faststart"]);
     }
     let done = render(c, out);
     let _ = fs::remove_file(words);
@@ -512,7 +544,8 @@ mod tests {
         let a = export(&clip, &cut()).unwrap();
         assert!((duration(&a).unwrap() - 2.0).abs() < 0.15, "{:?}", duration(&a));
         let kept = details(&a).unwrap();
-        assert!(kept.moments.is_empty() && kept.tracks == names, "a cut has other times and the same sounds");
+        assert_eq!(kept.tracks, names);
+        assert!(kept.moments.len() == 1 && kept.moments[0].1 == "kill" && (kept.moments[0].0 - 2.0).abs() < 0.1, "{:?}", kept.moments);
         // The second sound alone, at normal speed and slow. Loudness of the first one says if it is gone.
         for slow in [false, true] {
             let remix = export(&clip, &Export { volumes: Some(vec![0.0, 1.0]), slow, ..cut() }).unwrap();
@@ -570,6 +603,20 @@ mod tests {
         };
         let (none, some) = (white(""), white("it's 100%, \\ [x]: ünd=1;"));
         assert!(some > none + 200, "{none} {some}");
+        // Wine has no recycle bin.
+        let spare = folder.join("spare.mp4");
+        fs::copy(&small, &spare).unwrap();
+        if trash::delete(&spare).is_ok() {
+            assert!(restore(&dir.join("Other"), std::slice::from_ref(&spare)).is_err(), "only from the library");
+            restore(&dir, std::slice::from_ref(&spare)).unwrap();
+            assert!(spare.exists());
+            let (time, new) = (spare.metadata().unwrap().modified().unwrap(), dir.join("new.mp4"));
+            fs::copy(&a, &new).unwrap();
+            replace(&spare, &new).unwrap();
+            assert!(!new.exists() && spare.metadata().unwrap().modified().unwrap() == time);
+            assert_eq!(spare.metadata().unwrap().len(), a.metadata().unwrap().len());
+        }
+        fs::remove_file(&spare).unwrap();
         fs::remove_dir_all(dir.join("Game/GIFs")).unwrap();
         fs::remove_dir_all(dir.join("Game/Screenshots")).unwrap();
 

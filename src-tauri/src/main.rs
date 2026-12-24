@@ -157,6 +157,12 @@ fn act(app: &App, action: &str) {
             Err(e) if app.status.lock().unwrap().recording || app.recording.lock().unwrap().is_none() => app.error(text(e)),
             _ => {}
         },
+        "bookmark" if app.status.lock().unwrap().buffering => {
+            app.mark("bookmark", Instant::now());
+            if app.cfg.read().unwrap().popup {
+                sys::popup("Bookmark added".into(), "You find it on the timeline".into());
+            }
+        }
         _ => {}
     }
 }
@@ -229,7 +235,7 @@ fn allow_folder(app: &App, cfg: &Config) {
 fn bind_hotkeys(app: &Arc<App>, cfg: &Config) -> Reply<()> {
     let keys = app.handle.global_shortcut();
     keys.unregister_all().map_err(text)?;
-    for (key, action) in [(&cfg.hotkeys.clip, "clip"), (&cfg.hotkeys.long, "long"), (&cfg.hotkeys.screenshot, "screenshot"), (&cfg.hotkeys.record, "record")] {
+    for (key, action) in [(&cfg.hotkeys.clip, "clip"), (&cfg.hotkeys.long, "long"), (&cfg.hotkeys.screenshot, "screenshot"), (&cfg.hotkeys.record, "record"), (&cfg.hotkeys.bookmark, "bookmark")] {
         if key.is_empty() {
             continue;
         }
@@ -279,9 +285,21 @@ fn delete_item(app: Shared, path: PathBuf) -> Reply<()> {
     trash::delete(&path).map_err(text)
 }
 
+/// Out of the recycle bin again.
 #[tauri::command(async)]
-fn export_item(app: Shared, path: PathBuf, options: Export) -> Reply<PathBuf> {
-    library::owned(&app, &path).and_then(|p| library::export(&p, &options)).map_err(text)
+fn restore_items(app: Shared, paths: Vec<PathBuf>) -> Reply<()> {
+    library::restore(&app.cfg.read().unwrap().folder, &paths).map_err(text)
+}
+
+/// `replace`: the result takes the place of the original, which goes to the recycle bin.
+#[tauri::command(async)]
+fn export_item(app: Shared, path: PathBuf, options: Export, replace: bool) -> Reply<PathBuf> {
+    let made = library::owned(&app, &path).and_then(|p| library::export(&p, &options)).map_err(text)?;
+    if !replace {
+        return Ok(made);
+    }
+    library::replace(&path, &made).map_err(|e| format!("Saved as a copy instead: {e:#}"))?;
+    Ok(path)
 }
 
 #[tauri::command(async)]
@@ -450,7 +468,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, export_item, copy_item, reveal, set_sound, play_sound, devices, setup_cs2
+            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, restore_items, export_item, copy_item, reveal, set_sound, play_sound, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")

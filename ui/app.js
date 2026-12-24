@@ -22,12 +22,17 @@ const setIcon = (button, name) => button.querySelector('use').setAttribute('href
 let config, status, items = [], shown = '', page, game = '', current = null, filter = '', sort = 'time', picked = null;
 
 let toastTimer;
-function toast(text) {
-  $('toast').textContent = text;
+/** undo: what the button in the message does. */
+function toast(text, undo) {
+  const [message, button] = $('toast').children;
+  message.textContent = text;
+  button.textContent = 'Undo';
+  button.hidden = !undo;
+  button.onclick = () => { $('toast').hidePopover(); undo(); };
   $('toast').hidePopover();
   $('toast').showPopover(); // re-showing keeps it above an open dialog
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').hidePopover(), 3500);
+  toastTimer = setTimeout(() => $('toast').hidePopover(), undo ? 8000 : 3500);
 }
 const call = async (...a) => {
   try { return await invoke(...a); } catch (e) { toast(String(e)); throw e; }
@@ -196,7 +201,6 @@ function bar() {
       el('span', { className: 'gap' }),
       el('input', { type: 'range', className: 'size', min: 170, max: 420, value: localStorage.card ?? 240, title: 'Picture size', ariaLabel: 'Picture size', style: `--at:${((localStorage.card ?? 240) - 170) / 2.5}%`, oninput: e => { cardSize(localStorage.card = e.target.value); paint(e.target); } }),
       page.id === 'all' || page.id === 'fav' ? el('button', { className: 'soft', textContent: 'Select', ariaPressed: String(!!picked), onclick: () => { picked = picked ? null : []; renderLibrary(); renderPicked(); } }) : '',
-      page.id === 'all' && tags.length ? el('button', { className: 'soft', textContent: 'Highlights', title: 'Picks the best plays of the last day you played', onclick: highlights }) : '',
       el('button', { className: 'soft', textContent: 'Open folder', onclick: () => call('reveal', { path: null }) }),
       el('select', { ariaLabel: 'Sort by', onchange: e => { sort = e.target.value; renderLibrary(); } },
         ...[['time', 'Newest'], ['seconds', 'Longest'], ['size', 'Largest']].map(([value, text]) => el('option', { value, textContent: text, selected: sort === value })))),
@@ -210,12 +214,14 @@ function renderLibrary() {
     const searching = $('search').value;
     const box = el('div', { className: 'empty' }, el('b', { textContent: searching ? 'No results' : 'Nothing on tape yet' }));
     if (searching) box.append(el('p', { textContent: `Nothing matches “${searching}”.` }));
-    else box.append(el('p', {}, 'Play a game and press ', el('kbd', { textContent: config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Clip' }), ` to keep the last ${span(config.seconds)}.`));
+    else box.append(el('p', { textContent: 'Start a game. Clips always holds the last moments, ready to save.' }),
+      el('div', { className: 'start' }, ...[['library', 'clip', `Save the last ${span(config.seconds)}`], ['camera', 'screenshot', 'Take a screenshot'], ['record', 'record', 'Record a whole match'], ['flag', 'bookmark', 'Bookmark a moment']].map(([i, key, text]) =>
+        el('div', {}, icon(i), el('span', { textContent: text }), el('kbd', { textContent: keyName(config.hotkeys[key]) })))));
     return $('view').replaceChildren(...(items.length ? [bar()] : []), box);
   }
   const groups = Map.groupBy(list, i => sort === 'time' ? day(i.time) : '');
   $('view').replaceChildren(bar(), ...[...groups].flatMap(([d, l]) =>
-    [...(d ? [el('h2', { className: 'day', textContent: d })] : []), el('div', { className: 'grid' }, ...l.map(i => card(i)))]));
+    [...(d ? [dayBar(d, l)] : []), el('div', { className: 'grid' }, ...l.map(i => card(i)))]));
 }
 
 // ---------- Picking several clips ----------
@@ -227,12 +233,16 @@ function pick(i) {
   renderLibrary();
   renderPicked();
 }
-/** The ten best plays of the newest day, in the order they happened. */
-function highlights() {
-  const plays = visible().filter(i => !isImage(i) && tag(i)).sort((a, b) => b.time - a.time);
-  const last = plays.filter(i => day(i.time) === day(plays[0].time)).sort((a, b) => RANK.indexOf(tag(a)) - RANK.indexOf(tag(b)));
-  if (last.length < 2) return toast('Highlights need at least two plays from the same day. Use Select to choose clips yourself.');
-  picked = last.slice(0, 10).sort((a, b) => a.time - b.time).map(i => i.path);
+/** A day of the library: its plays, best first, and a button that picks them for a montage. */
+function dayBar(name, list) {
+  const plays = list.filter(i => !isImage(i) && tag(i)), of = t => plays.filter(i => tag(i) === t).length;
+  return el('div', { className: 'day' }, el('h2', { textContent: name }),
+    ...RANK.filter(of).map(t => el('span', { textContent: of(t) > 1 ? `${of(t)} × ${t}` : t })),
+    plays.length > 1 && !picked ? el('button', { textContent: 'Make highlights', title: 'Picks the best plays of this day', onclick: () => highlights(plays) }) : null);
+}
+/** The ten best plays in the order they happened. */
+function highlights(plays) {
+  picked = plays.sort((a, b) => RANK.indexOf(tag(a)) - RANK.indexOf(tag(b))).slice(0, 10).sort((a, b) => a.time - b.time).map(i => i.path);
   renderLibrary();
   renderPicked();
 }
@@ -252,7 +262,7 @@ const unpick = () => { picked = null; renderLibrary(); renderPicked(); };
 $('picked-cancel').onclick = unpick;
 $('picked-delete').onclick = async () => {
   const paths = picked;
-  try { for (const path of paths) await call('delete_item', { path }); toast(`${paths.length} moved to Recycle Bin`); } finally { unpick(); refresh(); }
+  try { for (const path of paths) await call('delete_item', { path }); deleted(paths); } finally { unpick(); refresh(); }
 };
 $('picked-montage').onclick = async e => {
   const b = e.currentTarget;
@@ -282,7 +292,8 @@ async function favorite(i) {
 }
 const reveal = i => call('reveal', { path: i.path });
 const copy = async i => { await call('copy_item', { path: i.path }); toast('Copied. Paste it in any chat.'); };
-const remove = async i => { await call('delete_item', { path: i.path }); toast('Moved to Recycle Bin'); };
+const remove = async i => { await call('delete_item', { path: i.path }); deleted([i.path]); };
+const deleted = paths => toast(paths.length > 1 ? `${paths.length} moved to the Recycle Bin` : 'Moved to the Recycle Bin', async () => { await call('restore_items', { paths }); refresh(); });
 
 function openMenu(e, i) {
   e.preventDefault();
@@ -332,7 +343,7 @@ function openViewer(i) {
   $('stage').classList.remove('fill');
   $('v-fit').classList.remove('on');
   Object.assign(view, { z: 1, x: 0, y: 0 });
-  const src = convertFileSrc(i.path);
+  const src = `${convertFileSrc(i.path)}?${i.size}`; // a replaced file must not come from the cache
   video = isVideo ? el('video', { src, autoplay: true, volume: localStorage.volume ?? 1 }) : null;
   $('stage').replaceChildren(video ?? el('img', { src, alt: i.name, draggable: false }));
   drawZoom();
@@ -340,6 +351,8 @@ function openViewer(i) {
   $('v-tracks').replaceChildren();
   quiet = false;
   $('v-text').value = '';
+  $('v-replace').firstElementChild.checked = false;
+  exportKind();
   if (video) {
     for (const e of ['play', 'pause', 'seeked', 'ratechange', 'volumechange', 'timeupdate']) video.addEventListener(e, follow);
     $('v-mute').classList.remove('on');
@@ -546,15 +559,26 @@ $('v-name').onchange = async () => {
     openViewer(items.find(i => i.path === path) ?? from);
   } catch { openViewer(from); }
 };
+/** A GIF cannot stand in for a video. */
+const exportKind = () => { $('v-replace').hidden = $('v-format').value === 'gif'; $('v-export').textContent = replaces() ? 'Replace original' : 'Save copy'; };
+const replaces = () => !$('v-replace').hidden && $('v-replace').firstElementChild.checked;
+$('v-format').onchange = $('v-replace').onchange = exportKind;
 $('v-export').onclick = async () => {
-  const f = $('v-format').value, b = $('v-export');
+  const f = $('v-format').value, b = $('v-export'), from = current, replace = replaces();
+  const options = { ...range, mute: quiet, volumes: mix?.volumes ?? null, vertical: f === 'vertical', slow: f === 'slow', gif: f === 'gif', maxMb: +f || null, crop: crop(), text: $('v-text').value.trim() };
   b.disabled = true;
   b.textContent = 'Saving…';
+  if (replace) release();
   try {
-    await call('export_item', { path: current.path, options: { ...range, mute: quiet, volumes: mix?.volumes ?? null, vertical: f === 'vertical', slow: f === 'slow', gif: f === 'gif', maxMb: +f || null, crop: crop(), text: $('v-text').value.trim() } });
+    await call('export_item', { path: from.path, options, replace });
+    toast(replace ? 'Replaced. The original is in the Recycle Bin.' : 'Copy saved to your library');
+  } finally {
+    b.disabled = false;
+    if (replace) thumbs.delete(from.path);
     await refresh();
-    toast('Copy saved to your library');
-  } finally { b.disabled = false; b.textContent = 'Save copy'; }
+    if (replace && $('viewer').open && current === from) openViewer(items.find(i => i.path === from.path) ?? from);
+    exportKind();
+  }
 };
 $('viewer').onclose = () => { release(); $('stage').replaceChildren(); refresh(); };
 document.onkeydown = e => {
@@ -609,7 +633,7 @@ const percent = v => `${Math.round(v * 100)}%`;
 const volume = (label, v, change) => slider(label, v, [.05, 2, .05], percent, change);
 
 const LENGTHS = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600];
-const EVENTS = { kill: 'Every kill', headshot: 'Headshot', knife: 'Knife kill', double: '2K', triple: '3K', quad: '4K', ace: 'Ace', penta: 'Pentakill', mvp: 'MVP', win: 'Match win', death: 'Death' };
+const EVENTS = { kill: 'Every kill', headshot: 'Headshot', knife: 'Knife kill', double: '2K', triple: '3K', quad: '4K', ace: 'Ace', penta: 'Pentakill', mvp: 'MVP', win: 'Match win', death: 'Death', bookmark: 'Bookmark' };
 
 function estimate() {
   const out = $('estimate');
@@ -647,7 +671,12 @@ function hotkey(name, label) {
   return row(label, b);
 }
 
-const TABS = { Capture: ['Clips', 'Picture'], Hotkeys: ['Hotkeys'], Sound: ['Sound'], 'Auto clips': ['Auto clips'], Games: ['Games'], General: ['General'] };
+const ACCENTS = { Amber: '#ffb81c', Red: '#ff6b5e', Pink: '#ff7ab6', Violet: '#a991ff', Blue: '#5fb0ff', Mint: '#3ddca0' };
+const accent = () => localStorage.accent ?? ACCENTS.Amber;
+const paintAccent = () => document.documentElement.style.setProperty('--tape', accent());
+paintAccent();
+
+const TABS = { Capture: ['Clips', 'Picture'], Hotkeys: ['Hotkeys', 'While watching a clip'], Sound: ['Sound'], 'Auto clips': ['Auto clips'], Games: ['Games'], General: ['General'] };
 let tab = 'Capture';
 
 async function renderSettings() {
@@ -692,7 +721,7 @@ async function renderSettings() {
         set({ cs2On: on });
         if (on && await call('setup_cs2').catch(() => false)) toast('Restart CS2 once to finish setup');
       }), 'Uses the official Game State Integration'),
-      chips('cs2', Object.keys(EVENTS).filter(e => e !== 'penta'))),
+      chips('cs2', Object.keys(EVENTS).filter(e => !['penta', 'bookmark'].includes(e)))),
     el('div', { className: 'group' },
       row('VALORANT', toggle('VALORANT', config.valorantOn, x => set({ valorantOn: x })), 'Sees your kills in the kill feed, which has to be visible. No name needed.'),
       chips('valorant', ['kill', 'double', 'triple', 'quad', 'ace', 'death'])),
@@ -701,13 +730,18 @@ async function renderSettings() {
       chips('lol', ['kill', 'double', 'triple', 'quad', 'penta', 'win', 'death'])),
 
     title('Hotkeys'),
-    group(hotkey('clip', 'Save clip'), hotkey('long', 'Save long clip'), hotkey('screenshot', 'Screenshot'), hotkey('record', 'Start or stop recording')),
+    group(hotkey('clip', 'Save clip'), hotkey('long', 'Save long clip'), hotkey('screenshot', 'Screenshot'), hotkey('record', 'Start or stop recording'), hotkey('bookmark', 'Bookmark a moment')),
     el('p', { className: 'note', textContent: 'Click a key, then press the new one, alone or with Ctrl, Alt or Shift. Backspace removes it, Esc cancels.' }),
+    title('While watching a clip'),
+    group(...[['Play or pause', 'Space'], ['5 seconds back or forward', '← →'], ['One frame back or forward', ', .'], ['Next kill or bookmark', 'N'], ['Full screen', 'F'], ['Zoom', '+ − 0'], ['Mute', 'M'], ['Newer or older clip', 'PgUp PgDn'], ['Delete', 'Del']]
+      .map(([text, keys]) => row(text, el('span', { className: 'keys' }, ...keys.split(' ').map(k => el('kbd', { textContent: k }))), null))),
 
     title('Games'), games,
 
     title('General'),
     group(
+      row('Color', el('div', { className: 'colors', role: 'radiogroup', ariaLabel: 'Color' }, ...Object.entries(ACCENTS).map(([name, value]) =>
+        el('input', { type: 'radio', name: 'accent', title: name, ariaLabel: name, checked: accent() === value, style: `--c:${value}`, onchange: () => { localStorage.accent = value; paintAccent(); } })))),
       row('Folder', el('button', { className: 'soft', textContent: 'Change…', onclick: async () => {
         const folder = await tauriDialog.open({ directory: true, defaultPath: config.folder });
         if (folder) { await save({ folder }); await refresh(); renderSettings(); }
@@ -799,7 +833,7 @@ function renderStatus() {
   $('live-key').textContent = config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Set key';
   $('tape').disabled = !s.buffering;
   $('tape').ariaLabel = `Clip the last ${span(config.seconds)}`;
-  document.querySelector('[data-capture=screenshot]').disabled = !s.buffering;
+  for (const what of ['screenshot', 'bookmark']) document.querySelector(`[data-capture=${what}]`).disabled = !s.buffering;
   $('rec').disabled = !s.buffering && !s.recording;
   renderTape();
 }

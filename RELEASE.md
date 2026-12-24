@@ -8,6 +8,15 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.7**
+- Bookmark key, Ctrl+F8: marks a moment on the timeline, so you find it again in a clip or a long recording
+- Undo after deleting clips
+- "Replace the original" when you trim: no second file. The untrimmed one goes to the Recycle Bin
+- Trimmed copies keep their kill marks
+- Six colors to choose from in Settings > General
+- Each day in the library shows your plays and has its own "Make highlights" button
+- All shortcuts of the player are listed in Settings > Hotkeys
+
 **New in 0.6**
 - Highlights: one button picks the best plays of the last day you played and joins them, cut to the action
 - Your own music under a montage
