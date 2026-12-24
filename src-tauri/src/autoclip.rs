@@ -12,7 +12,7 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -92,18 +92,20 @@ struct Event {
 struct Kills(Vec<Instant>);
 
 impl Kills {
-    /// Says when something that just happened at `at` began.
-    fn began(&mut self, id: &str, at: Instant) -> Instant {
+    /// Says when something that just happened at `at` began. A clip reaches back `STREAK`, so a multi-kill is named
+    /// after the kills it can show: two that are further apart are no double kill. An ace stays one.
+    fn named(&mut self, id: &'static str, at: Instant) -> Option<(&'static str, Instant)> {
         if id == "kill" {
             self.0.push(at);
         }
         let n = if id == "penta" { 5 } else { MULTI.iter().position(|m| *m == id).map_or(1, |i| i + 2) };
         if n == 1 {
-            return at;
+            return Some((id, at));
         }
-        let first = self.0[self.0.len().saturating_sub(n)..].iter().copied().find(|k| at.saturating_duration_since(*k) <= STREAK);
         self.0.drain(..self.0.len().saturating_sub(5));
-        first.unwrap_or(at)
+        let shown: Vec<_> = self.0[self.0.len().saturating_sub(n)..].iter().copied().filter(|k| at.saturating_duration_since(*k) <= STREAK).collect();
+        let id = if n == 5 { id } else { MULTI.get(shown.len().checked_sub(2)?)? };
+        Some((id, shown.first().copied().unwrap_or(at)))
     }
 }
 
@@ -197,12 +199,12 @@ fn cs2_listen(app: &App, tx: mpsc::Sender<Event>) -> Result<()> {
         let events = cs2_events(&mut last, &state);
         *app.map.lock().unwrap() = state["map"]["name"].as_str().map(map_name);
         let now = Instant::now();
-        events.iter().for_each(|e| app.mark(e, now));
+        let events: Vec<_> = events.into_iter().filter_map(|id| kills.named(id, now)).collect();
+        events.iter().for_each(|e| app.mark(e.0, now));
         let weapon = last.as_ref().and_then(|s| s.weapon.clone());
         let cfg = app.cfg.read().unwrap();
         if cfg.enabled && cfg.cs2_on && (cfg.arcade || !cs2_arcade(&state["map"])) {
-            for id in events {
-                let first = kills.began(id, now);
+            for (id, first) in events {
                 if cfg.cs2.contains(id) {
                     tx.send(Event { id, weapon: weapon.clone(), first })?;
                 }
@@ -376,6 +378,16 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     let mut feed = Feed::default();
     let mut round = Round::default();
     let mut kills = Kills::default();
+    let scores = Arc::new(Mutex::new(Scores::default()));
+    // Ends with this function, which drops `_stop`.
+    let (_stop, stopped) = mpsc::channel::<()>();
+    let seen = scores.clone();
+    thread::spawn(move || {
+        while stopped.recv_timeout(Duration::from_secs(10)) == Err(mpsc::RecvTimeoutError::Timeout) {
+            let score = valorant_match().ok().and_then(|m| m.score);
+            seen.lock().unwrap().see(score, Instant::now());
+        }
+    });
     while valorant_on(app) {
         // The recorder sends four pictures a second.
         thread::sleep(Duration::from_millis(50));
@@ -392,11 +404,11 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
             if live.menus {
                 continue;
             }
-            let events = round.event(kill, live.score, at);
-            events.iter().for_each(|e| app.mark(e, at));
+            let changed = scores.lock().unwrap().see(live.score, Instant::now());
+            let events: Vec<_> = round.event(kill, changed, at).into_iter().filter_map(|id| kills.named(id, at)).collect();
+            events.iter().for_each(|e| app.mark(e.0, at));
             if cfg.arcade || !live.arcade {
-                for id in events {
-                    let first = kills.began(id, at);
+                for (id, first) in events {
                     if cfg.valorant.contains(id) {
                         tx.send(Event { id, weapon: None, first })?;
                     }
@@ -439,9 +451,8 @@ fn lol_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     while active() {
         let events = lol_events(&mut last, &me, &get("eventdata")?);
         let (now, cfg) = (Instant::now(), app.cfg.read().unwrap().clone());
-        for id in events {
+        for (id, first) in events.into_iter().filter_map(|id| kills.named(id, now)) {
             app.mark(id, now);
-            let first = kills.began(id, now);
             if cfg.lol.contains(id) && (cfg.arcade || !arcade) {
                 tx.send(Event { id, weapon: None, first })?;
             }
@@ -547,6 +558,23 @@ const ROUND_GAP: Duration = Duration::from_secs(45);
 /// Longest a round can last, with the spike planted at the last second.
 const ROUND_MAX: Duration = Duration::from_secs(150);
 
+/// When the score of the match last changed, which is when a round ended.
+#[derive(Default)]
+struct Scores {
+    score: Option<(u64, u64)>,
+    changed: Option<Instant>,
+}
+
+impl Scores {
+    /// None until it changed once: the Riot Client may not be telling it at all.
+    fn see(&mut self, score: Option<(u64, u64)>, now: Instant) -> Option<Instant> {
+        if score.is_some() && self.score.replace(score.unwrap()).is_some_and(|old| Some(old) != score) {
+            self.changed = Some(now);
+        }
+        self.changed
+    }
+}
+
 /// Counts the kills of one round.
 #[derive(Default)]
 struct Round {
@@ -556,7 +584,8 @@ struct Round {
     known: bool,
     /// For how many pictures no such view was shown, counted from the death.
     gone: u32,
-    score: Option<(u64, u64)>,
+    /// Its first event and its last.
+    began: Option<Instant>,
     last: Option<Instant>,
 }
 
@@ -566,17 +595,16 @@ impl Round {
         self.gone = if watching { 0 } else { self.gone + 1 };
     }
 
-    fn event(&mut self, kill: bool, score: Option<(u64, u64)>, now: Instant) -> Vec<&'static str> {
+    /// `changed`: when the score last did.
+    fn event(&mut self, kill: bool, changed: Option<Instant>, now: Instant) -> Vec<&'static str> {
         let fresh = self.last.is_none_or(|last| {
             let gap = now - last;
-            let changed = match (self.score, score) {
-                (Some(a), Some(b)) => a != b,
-                _ => gap > ROUND_GAP,
-            };
-            gap > ROUND_MAX || gap > SAME_ROUND && changed
+            // The kill that ends a round may be seen after its score, so scores themselves cannot be compared.
+            let over = changed.map_or(gap > ROUND_GAP, |c| Some(c) >= self.began);
+            gap > ROUND_MAX || gap > SAME_ROUND && over
         });
         if fresh {
-            *self = Round { score, known: self.known, ..Default::default() };
+            *self = Round { began: Some(now), known: self.known, ..Default::default() };
         }
         self.last = Some(now);
         if !kill {
@@ -616,7 +644,10 @@ impl Feed {
             let same = |e: &Entry| e.seen != now && e.row.kill == row.kill && e.row.split.abs_diff(row.split) <= 3 && row.top <= e.row.top + 4;
             // Scenery showing through can shift the measured split of a row that stays put.
             let shifted = |e: &Entry| e.seen != now && e.row.kill == row.kill && e.row.top.abs_diff(row.top) <= 2 && now - e.seen < Duration::from_millis(600);
-            let known = self.0.iter().position(same).or_else(|| self.0.iter().position(shifted));
+            // Rows stay longer than this. A new one comes in below them, so without one there this is still the old one,
+            // moved up and measured differently at the same time.
+            let moved = |e: &Entry| e.seen != now && e.row.kill == row.kill && row.top <= e.row.top + 4 && now - e.first < Duration::from_secs(5);
+            let known = self.0.iter().position(same).or_else(|| self.0.iter().position(shifted)).or_else(|| self.0.iter().position(moved));
             let entry = match known {
                 Some(i) => &mut self.0[i],
                 None => {
@@ -698,29 +729,33 @@ mod tests {
         let at = |s| t + Duration::from_secs(s);
         let after = Duration::from_secs(4);
         let mut kills = Kills::default();
-        assert_eq!(kills.began("kill", t - Duration::from_secs(90)), t - Duration::from_secs(90)); // last round
-        kills.began("kill", at(0));
-        kills.began("kill", at(20));
-        let double = Event { id: "double", weapon: None, first: kills.began("double", at(20)) };
+        kills.named("kill", t - Duration::from_secs(90)); // last round
+        kills.named("kill", at(0));
+        kills.named("kill", at(20));
+        let double = Event { id: "double", weapon: None, first: kills.named("double", at(20)).unwrap().1 };
         assert_eq!(double.first, at(0));
         // The clip of the double is long saved when the third kill comes.
-        kills.began("kill", at(45));
-        let triple = Event { id: "triple", weapon: None, first: kills.began("triple", at(45)) };
+        kills.named("kill", at(45));
+        let triple = Event { id: "triple", weapon: None, first: kills.named("triple", at(45)).unwrap().1 };
         let p = Pending::add(None, triple, at(45), after);
         assert_eq!((p.first, p.due), (at(0), at(49)));
-        kills.began("kill", at(48));
-        let quad = Event { id: "quad", weapon: None, first: kills.began("quad", at(48)) };
+        kills.named("kill", at(48));
+        let quad = Event { id: "quad", weapon: None, first: kills.named("quad", at(48)).unwrap().1 };
         let p = Pending::add(Some(p), quad, at(48), after);
         assert_eq!((p.first, p.due, p.best.id), (at(0), at(52), "quad"));
         let late = Event { id: "death", weapon: None, first: at(61) };
         assert_eq!(Pending::add(Some(p), late, at(61), after).due, at(52), "more would push the first kill out of the buffer");
         // Two kills in one report, nothing known from before.
         let mut kills = Kills::default();
-        assert_eq!(["kill", "kill", "double"].map(|id| kills.began(id, at(5))), [at(5); 3]);
-        // The first kill is out of reach: from the second on.
+        assert_eq!(["kill", "kill", "double"].map(|id| kills.named(id, at(5)).unwrap().1), [at(5); 3]);
+        // The first kill is out of reach: from the second on, and named after what is left.
         let mut kills = Kills::default();
-        for s in [0, 30, 80] { kills.began("kill", at(s)); }
-        assert_eq!(kills.began("triple", at(80)), at(30));
+        for s in [0, 30, 80] { kills.named("kill", at(s)); }
+        assert_eq!(kills.named("triple", at(80)), Some(("double", at(30))));
+        kills.named("kill", at(150));
+        assert_eq!(kills.named("quad", at(150)), None, "one kill in reach");
+        kills.named("kill", at(155));
+        assert_eq!(kills.named("ace", at(155)), Some(("ace", at(150))));
     }
 
     #[test]
@@ -796,6 +831,17 @@ mod tests {
         assert!(look(5000, &[(true, 338, 28), (true, 338, 54)]).is_empty());
         assert_eq!(look(5250, &[(true, 338, 28), (true, 338, 54)]), [true]);
         assert!(look(5500, &[(true, 338, 28)]).is_empty(), "the first row left, the second moved up");
+        // Moves up and is measured differently in the same moment: still one kill.
+        look(10_000, &[(true, 350, 54)]);
+        look(10_250, &[(true, 350, 54)]);
+        assert_eq!(look(10_500, &[(true, 350, 54)]), [true]);
+        for ms in [10_750, 11_000, 11_250, 11_500] {
+            assert!(look(ms, &[(true, 338, 28)]).is_empty());
+        }
+        // A second kill below it, the first unreadable at first.
+        assert!(look(11_750, &[(true, 361, 54)]).is_empty());
+        assert!(look(12_000, &[(true, 338, 28), (true, 361, 54)]).is_empty());
+        assert_eq!(look(12_250, &[(true, 338, 28), (true, 361, 54)]), [true]);
         look(20_000, &[(false, 300, 28)]);
         look(20_250, &[(false, 300, 28)]);
         assert_eq!(look(20_500, &[(false, 300, 28)]), [false]);
@@ -805,7 +851,20 @@ mod tests {
     fn valorant_rounds() {
         let t = Instant::now();
         let at = |s| t + Duration::from_secs(s);
-        let mut r = Round::default();
+        struct Play(Round, Scores);
+        impl Play {
+            fn event(&mut self, kill: bool, score: Option<(u64, u64)>, at: Instant) -> Vec<&'static str> {
+                let changed = self.1.see(score, at + Duration::from_secs(1));
+                self.0.event(kill, changed, at)
+            }
+            fn look(&mut self, watching: bool) {
+                self.0.look(watching);
+            }
+        }
+        let new = || Play(Round::default(), Scores::default());
+        let mut r = new();
+        r.event(true, Some((1, 1)), t - Duration::from_secs(80));
+        r.1.see(Some((2, 1)), t - Duration::from_secs(40));
         for (s, best) in [(0, "kill"), (3, "double"), (6, "triple")] {
             assert_eq!(*r.event(true, Some((2, 1)), at(s)).last().unwrap(), best);
         }
@@ -832,8 +891,20 @@ mod tests {
         assert_eq!(r.event(true, Some((3, 3)), at(306)), ["kill", "double"]);
         r.look(true);
         assert!(r.event(true, Some((3, 3)), at(309)).is_empty(), "really dead this time");
+        // One kill that ends the round, its score already counted, and one in the next: 40 s apart, never a double.
+        let mut r = new();
+        r.event(true, Some((5, 5)), at(0));
+        r.1.see(Some((5, 6)), at(20));
+        r.1.see(Some((5, 6)), at(90));
+        assert_eq!(r.event(true, Some((6, 6)), at(100)), ["kill"]);
+        assert_eq!(r.event(true, Some((6, 6)), at(140)), ["kill"], "next round");
+        assert_eq!(r.event(true, Some((6, 6)), at(180)), ["kill", "double"], "late in that same round");
+        // The Riot Client sends a score that never moves.
+        let mut r = new();
+        r.event(true, Some((0, 0)), at(0));
+        assert_eq!(r.event(true, Some((0, 0)), at(50)), ["kill"]);
         // Without the Riot Client only time can tell.
-        let mut r = Round::default();
+        let mut r = new();
         r.event(true, None, at(0));
         assert_eq!(r.event(true, None, at(40)), ["kill", "double"]);
         assert_eq!(r.event(true, None, at(90)), ["kill"]);
