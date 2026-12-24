@@ -604,16 +604,17 @@ impl Round {
             gap > ROUND_MAX || gap > SAME_ROUND && over
         });
         if fresh {
-            *self = Round { began: Some(now), known: self.known, ..Default::default() };
+            *self = Round { began: Some(now), known: self.known, gone: self.gone, ..Default::default() };
         }
         self.last = Some(now);
         if !kill {
             (self.dead, self.gone) = (true, 0);
             return vec!["death"];
         }
-        // While dead the feed may belong to the teammate being watched. None shown for 3 s: revived, or never away (Clove).
+        // The feed may belong to the teammate being watched, also when the death went unseen or was taken for last round's.
+        // None shown for 3 s: revived, or never away (Clove).
         // shortcut: until the first teammate was ever shown it could also be unreadable, so those kills are left out.
-        if self.dead && !(self.known && self.gone >= 12) {
+        if if self.known { self.gone < 12 } else { self.dead } {
             return vec![];
         }
         self.kills += 1;
@@ -646,7 +647,7 @@ impl Feed {
             let shifted = |e: &Entry| e.seen != now && e.row.kill == row.kill && e.row.top.abs_diff(row.top) <= 2 && now - e.seen < Duration::from_millis(600);
             // Rows stay longer than this. A new one comes in below them, so without one there this is still the old one,
             // moved up and measured differently at the same time.
-            let moved = |e: &Entry| e.seen != now && e.row.kill == row.kill && row.top <= e.row.top + 4 && now - e.first < Duration::from_secs(5);
+            let moved = |e: &Entry| e.seen != now && e.row.kill == row.kill && row.top <= e.row.top + 4 && (now - e.first < Duration::from_secs(5) || row.top + 4 < e.row.top && now - e.seen < Duration::from_millis(600));
             let known = self.0.iter().position(same).or_else(|| self.0.iter().position(shifted)).or_else(|| self.0.iter().position(moved));
             let entry = match known {
                 Some(i) => &mut self.0[i],
@@ -842,9 +843,20 @@ mod tests {
         assert!(look(11_750, &[(true, 361, 54)]).is_empty());
         assert!(look(12_000, &[(true, 338, 28), (true, 361, 54)]).is_empty());
         assert_eq!(look(12_250, &[(true, 338, 28), (true, 361, 54)]), [true]);
-        look(20_000, &[(false, 300, 28)]);
-        look(20_250, &[(false, 300, 28)]);
-        assert_eq!(look(20_500, &[(false, 300, 28)]), [false]);
+        // Late in its life it moves up and is measured differently.
+        assert!(look(17_250, &[(true, 361, 54)]).is_empty());
+        for ms in [17_500, 17_750, 18_000] {
+            assert!(look(ms, &[(true, 361, 54)]).len() <= 1);
+        }
+        for ms in (18_250..23_000).step_by(250) {
+            assert!(look(ms, &[(true, 361, 54)]).is_empty());
+        }
+        for ms in [23_000, 23_250, 23_500] {
+            assert!(look(ms, &[(true, 340, 28)]).is_empty(), "still one kill");
+        }
+        look(40_000, &[(false, 300, 28)]);
+        look(40_250, &[(false, 300, 28)]);
+        assert_eq!(look(40_500, &[(false, 300, 28)]), [false]);
     }
 
     #[test]
@@ -902,6 +914,20 @@ mod tests {
         r.1.see(Some((7, 6)), at(182));
         assert_eq!(r.event(true, Some((7, 6)), at(186)), ["kill", "triple"], "after the bell");
         assert_eq!(r.event(true, Some((7, 6)), at(225)), ["kill"], "and the next round");
+        // First round, no score change yet: one kill, dead, then a teammate's two kills a minute later.
+        let mut r = new();
+        assert_eq!(r.event(true, Some((0, 0)), at(0)), ["kill"]);
+        r.event(false, Some((0, 0)), at(5));
+        r.look(true);
+        assert!(r.event(true, Some((0, 0)), at(60)).is_empty());
+        assert!(r.event(true, Some((0, 0)), at(63)).is_empty());
+        // The same with the death unseen.
+        let mut r = new();
+        assert_eq!(r.event(true, Some((0, 0)), at(0)), ["kill"]);
+        r.look(true);
+        assert!(r.event(true, Some((0, 0)), at(10)).is_empty());
+        (0..12).for_each(|_| r.look(false));
+        assert_eq!(r.event(true, Some((1, 0)), at(70)), ["kill"], "alive in the next round");
         // The Riot Client sends a score that never moves.
         let mut r = new();
         r.event(true, Some((0, 0)), at(0));

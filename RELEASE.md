@@ -8,8 +8,9 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
-**Fixed in 0.11.1**
+**Fixed in 0.11.2**
 - One kill was clipped as "Double Kill":
+  - VALORANT: in the first round, kills of a teammate you watched after dying could count as yours
   - VALORANT: a kill that ended the round was counted together with the first kill of the next round
   - VALORANT: one line of the kill feed could be read as two when it moved up
   - All games: kills more than a minute apart gave a clip that shows only the last one. A clip is now named after the kills it shows
