@@ -140,6 +140,8 @@ kbd { font: inherit; font-weight: 700; color: var(--text); padding: 1px 7px; bor
 #picked { position: fixed; left: 50%; bottom: 20px; translate: -50%; display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 18px; background: var(--control); border: 1px solid #353b4c; border-radius: 13px; box-shadow: 0 10px 40px #000a; white-space: nowrap; }
 #picked b { margin-right: 14px; font-weight: 600; }
 #picked .soft { background: #343a4b; }
+#picked label { display: flex; align-items: center; gap: 8px; margin-right: 8px; }
+#picked-music { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 #menu { position: fixed; inset: auto; margin: 0; padding: 4px; border: 1px solid #2f3443; border-radius: 12px; background: var(--panel); color: var(--text); box-shadow: 0 12px 36px #000a; min-width: 190px; }
 #menu button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 8px 10px; border-radius: var(--r); font-weight: 500; }
 #menu button:is(:hover, :focus-visible) { background: var(--control); outline: 0; }
@@ -234,6 +236,7 @@ dialog[open] { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) cla
 #v-tracks output { width: 42px; font-size: 12px; color: var(--dim); }
 .export { display: grid; gap: 8px; }
 .export small { font-weight: 500; color: var(--dim); margin-left: 4px; font-variant-numeric: tabular-nums; }
+#v-text { background: var(--control); border: 0; border-radius: var(--r); padding-inline: 10px; min-width: 0; }
 .export > * { padding-block: 10px; }
 #hud { padding: 10px 14px 12px; background: var(--side); transition: opacity .25s; }
 #controls { display: flex; align-items: center; gap: 4px; margin-top: 8px; }

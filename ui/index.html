@@ -68,6 +68,8 @@
 
 <div id="picked" hidden>
   <b id="picked-count" role="status"></b>
+  <label title="From just before the first kill to just after the last"><input type="checkbox" class="switch" id="picked-tight" checked>Only the action</label>
+  <button class="soft" id="picked-music" title="Plays under the game sound"></button>
   <button class="primary" id="picked-montage">Make montage</button>
   <button class="soft" id="picked-delete">Delete</button>
   <button class="soft" id="picked-cancel">Cancel</button>
@@ -131,6 +133,7 @@
           <option value="slow">Slow motion ½×</option>
           <option value="gif">GIF, up to 20 s</option>
         </select>
+        <input type="text" id="v-text" maxlength="60" placeholder="Text on the video" aria-label="Text on the video">
         <label id="v-crop" hidden><input type="checkbox" class="switch" checked>Save zoomed in</label>
         <button class="primary" id="v-export">Save copy</button>
       </div>

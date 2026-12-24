@@ -552,8 +552,9 @@ const ROUND_MAX: Duration = Duration::from_secs(150);
 struct Round {
     kills: u64,
     dead: bool,
-    /// Seen a teammate's view since dying, and for how many pictures it has been gone.
-    watched: bool,
+    /// The view of a teammate can be recognized here. Then its absence means something.
+    known: bool,
+    /// For how many pictures no such view was shown, counted from the death.
     gone: u32,
     score: Option<(u64, u64)>,
     last: Option<Instant>,
@@ -561,7 +562,7 @@ struct Round {
 
 impl Round {
     fn look(&mut self, watching: bool) {
-        self.watched |= watching;
+        self.known |= watching;
         self.gone = if watching { 0 } else { self.gone + 1 };
     }
 
@@ -575,17 +576,16 @@ impl Round {
             gap > ROUND_MAX || gap > SAME_ROUND && changed
         });
         if fresh {
-            *self = Round { score, ..Default::default() };
+            *self = Round { score, known: self.known, ..Default::default() };
         }
         self.last = Some(now);
         if !kill {
-            (self.dead, self.watched) = (true, false);
+            (self.dead, self.gone) = (true, 0);
             return vec!["death"];
         }
-        // While dead the feed may belong to the teammate being watched. Their view gone for 3 s means revived.
-        // shortcut: a revive before any teammate was shown goes unseen, read the player's own HUD if that matters.
-        self.dead &= !(self.watched && self.gone >= 12);
-        if self.dead {
+        // While dead the feed may belong to the teammate being watched. None shown for 3 s: revived, or never away (Clove).
+        // shortcut: until the first teammate was ever shown it could also be unreadable, so those kills are left out.
+        if self.dead && !(self.known && self.gone >= 12) {
             return vec![];
         }
         self.kills += 1;
@@ -818,12 +818,20 @@ mod tests {
         // Revived: dead, watching a teammate, then not any more.
         r.event(false, Some((3, 2)), at(235));
         (0..20).for_each(|_| r.look(false));
-        assert!(r.event(true, Some((3, 2)), at(240)).is_empty(), "nobody watched yet, so not revived");
+        assert!(r.event(true, Some((3, 2)), at(240)).is_empty(), "never saw a teammate's view: maybe it cannot be recognized here");
         r.look(true);
         (0..11).for_each(|_| r.look(false));
         assert!(r.event(true, Some((3, 2)), at(244)).is_empty(), "hidden for a moment");
         r.look(false);
         assert_eq!(r.event(true, Some((3, 2)), at(245)), ["kill", "double"]);
+        // Clove is back before any teammate was shown, and that in a later round.
+        assert_eq!(r.event(true, Some((3, 3)), at(300)), ["kill"]);
+        r.event(false, Some((3, 3)), at(301));
+        assert!(r.event(true, Some((3, 3)), at(302)).is_empty(), "too soon to tell");
+        (0..12).for_each(|_| r.look(false));
+        assert_eq!(r.event(true, Some((3, 3)), at(306)), ["kill", "double"]);
+        r.look(true);
+        assert!(r.event(true, Some((3, 3)), at(309)).is_empty(), "really dead this time");
         // Without the Riot Client only time can tell.
         let mut r = Round::default();
         r.event(true, None, at(0));

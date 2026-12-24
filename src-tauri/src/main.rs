@@ -300,9 +300,9 @@ fn split_tracks(app: Shared, path: PathBuf) -> Reply<Vec<PathBuf>> {
 }
 
 #[tauri::command(async)]
-fn montage(app: Shared, paths: Vec<PathBuf>) -> Reply<PathBuf> {
+fn montage(app: Shared, paths: Vec<PathBuf>, tight: bool, music: Option<PathBuf>) -> Reply<PathBuf> {
     let paths: Result<Vec<_>> = paths.iter().map(|p| library::owned(&app, p)).collect();
-    paths.and_then(|p| library::montage(&app, &p)).map_err(text)
+    paths.and_then(|p| library::montage(&app, &p, tight, music.as_deref())).map_err(text)
 }
 
 /// Takes a sound file of the player for saved clips.

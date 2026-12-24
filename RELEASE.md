@@ -8,6 +8,13 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.6**
+- Highlights: one button picks the best plays of the last day you played and joins them, cut to the action
+- Your own music under a montage
+- Text on a video when you save a copy
+- VALORANT: kills after Clove's ultimate count, once Clips has seen a teammate's view since VALORANT started
+- The GPU is used in more PCs: if the direct way fails, Clips tries every other GPU encoder before the CPU, and once more with the next game
+
 **New in 0.5.3**
 - VALORANT: kills after a revive count again. Clips sees that you no longer watch a teammate. Not yet for a revive so quick that no teammate was shown
 - Fixed: without a usable GPU, clips could run seconds late and end before the last kill

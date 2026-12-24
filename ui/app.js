@@ -196,6 +196,7 @@ function bar() {
       el('span', { className: 'gap' }),
       el('input', { type: 'range', className: 'size', min: 170, max: 420, value: localStorage.card ?? 240, title: 'Picture size', ariaLabel: 'Picture size', style: `--at:${((localStorage.card ?? 240) - 170) / 2.5}%`, oninput: e => { cardSize(localStorage.card = e.target.value); paint(e.target); } }),
       page.id === 'all' || page.id === 'fav' ? el('button', { className: 'soft', textContent: 'Select', ariaPressed: String(!!picked), onclick: () => { picked = picked ? null : []; renderLibrary(); renderPicked(); } }) : '',
+      page.id === 'all' && tags.length ? el('button', { className: 'soft', textContent: 'Highlights', title: 'Picks the best plays of the last day you played', onclick: highlights }) : '',
       el('button', { className: 'soft', textContent: 'Open folder', onclick: () => call('reveal', { path: null }) }),
       el('select', { ariaLabel: 'Sort by', onchange: e => { sort = e.target.value; renderLibrary(); } },
         ...[['time', 'Newest'], ['seconds', 'Longest'], ['size', 'Largest']].map(([value, text]) => el('option', { value, textContent: text, selected: sort === value })))),
@@ -226,7 +227,22 @@ function pick(i) {
   renderLibrary();
   renderPicked();
 }
+/** The ten best plays of the newest day, in the order they happened. */
+function highlights() {
+  const plays = visible().filter(i => !isImage(i) && tag(i)).sort((a, b) => b.time - a.time);
+  const last = plays.filter(i => day(i.time) === day(plays[0].time)).sort((a, b) => RANK.indexOf(tag(a)) - RANK.indexOf(tag(b)));
+  if (last.length < 2) return toast('Highlights need at least two plays from the same day. Use Select to choose clips yourself.');
+  picked = last.slice(0, 10).sort((a, b) => a.time - b.time).map(i => i.path);
+  renderLibrary();
+  renderPicked();
+}
+let music = null;
+$('picked-music').onclick = async () => {
+  music = music ? null : await tauriDialog.open({ filters: [{ name: 'Music', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus'] }] });
+  renderPicked();
+};
 function renderPicked() {
+  $('picked-music').textContent = music ? `Remove ${music.split(/[\\/]/).pop()}` : 'Add music…';
   $('picked').hidden = !picked;
   $('picked-count').textContent = picked?.length ? `${picked.length} selected` : 'Click clips in the order you want them';
   $('picked-montage').disabled = !(picked?.length > 1);
@@ -243,10 +259,12 @@ $('picked-montage').onclick = async e => {
   b.disabled = true;
   b.textContent = 'Joining…';
   try {
-    await call('montage', { paths: picked });
+    const path = await call('montage', { paths: picked, tight: $('picked-tight').checked, music });
     unpick();
     await refresh();
     toast('Montage saved to your library');
+    const made = items.find(i => i.path === path);
+    if (made && !$('viewer').open && page !== SETTINGS) openViewer(made);
   } finally { b.textContent = 'Make montage'; renderPicked(); }
 };
 $('search').oninput = () => {
@@ -321,6 +339,7 @@ function openViewer(i) {
   $('moments').replaceChildren();
   $('v-tracks').replaceChildren();
   quiet = false;
+  $('v-text').value = '';
   if (video) {
     for (const e of ['play', 'pause', 'seeked', 'ratechange', 'volumechange', 'timeupdate']) video.addEventListener(e, follow);
     $('v-mute').classList.remove('on');
@@ -532,14 +551,14 @@ $('v-export').onclick = async () => {
   b.disabled = true;
   b.textContent = 'Saving…';
   try {
-    await call('export_item', { path: current.path, options: { ...range, mute: quiet, volumes: mix?.volumes ?? null, vertical: f === 'vertical', slow: f === 'slow', gif: f === 'gif', maxMb: +f || null, crop: crop() } });
+    await call('export_item', { path: current.path, options: { ...range, mute: quiet, volumes: mix?.volumes ?? null, vertical: f === 'vertical', slow: f === 'slow', gif: f === 'gif', maxMb: +f || null, crop: crop(), text: $('v-text').value.trim() } });
     await refresh();
     toast('Copy saved to your library');
   } finally { b.disabled = false; b.textContent = 'Save copy'; }
 };
 $('viewer').onclose = () => { release(); $('stage').replaceChildren(); refresh(); };
 document.onkeydown = e => {
-  if (!$('viewer').open || e.target.matches('#v-name, #search, select')) return;
+  if (!$('viewer').open || e.target.matches('#v-name, #v-text, #search, select')) return;
   if (e.key === 'Escape') return document.fullscreenElement ? document.exitFullscreen() : $('viewer').close();
   const seek = { ArrowLeft: -5, ArrowRight: 5 }[e.key], frame = { ',': -1, '.': 1 }[e.key], way = { PageUp: -1, PageDown: 1 }[e.key];
   const size = { '+': 1.4, '=': 1.4, '-': 1 / 1.4, 0: 0 }[e.key];

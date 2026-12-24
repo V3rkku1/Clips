@@ -76,28 +76,30 @@ struct Encoder {
     name: &'static str,
     gpu: bool,
     qsv: bool,
+    /// Gets its pictures through main memory. Slower, but works when the screen hangs on another GPU or the direct way fails.
+    upload: bool,
     /// Takes the picture as the screen has it and converts the colors by a fixed rule.
     /// The scaler leaves matrix and range to the driver, which can wash colors out.
     rgb: bool,
     args: &'static [&'static str],
 }
 
-const NVENC: Encoder = Encoder { name: "h264_nvenc", gpu: true, qsv: false, rgb: false, args: &["-preset", "p4", "-rc", "vbr", "-spatial-aq", "1", "-forced-idr", "1"] };
-const AMF: Encoder = Encoder { name: "h264_amf", gpu: true, qsv: false, rgb: false, args: &["-usage", "transcoding", "-quality", "quality", "-rc", "vbr_peak"] };
-const QSV: Encoder = Encoder { name: "h264_qsv", gpu: true, qsv: true, rgb: false, args: &["-preset", "faster"] };
-const MF: Encoder = Encoder { name: "h264_mf", gpu: true, qsv: false, rgb: false, args: &["-hw_encoding", "1"] };
+const NVENC: Encoder = Encoder { name: "h264_nvenc", gpu: true, qsv: false, upload: false, rgb: false, args: &["-preset", "p4", "-rc", "vbr", "-spatial-aq", "1", "-forced-idr", "1"] };
+const AMF: Encoder = Encoder { name: "h264_amf", gpu: true, qsv: false, upload: false, rgb: false, args: &["-usage", "transcoding", "-quality", "quality", "-rc", "vbr_peak"] };
+const QSV: Encoder = Encoder { name: "h264_qsv", gpu: true, qsv: true, upload: false, rgb: false, args: &["-preset", "faster"] };
+const MF: Encoder = Encoder { name: "h264_mf", gpu: true, qsv: false, upload: false, rgb: false, args: &["-hw_encoding", "1"] };
 const HEVC_NVENC: Encoder = Encoder { name: "hevc_nvenc", ..NVENC };
 const HEVC_AMF: Encoder = Encoder { name: "hevc_amf", ..AMF };
 const HEVC_QSV: Encoder = Encoder { name: "hevc_qsv", ..QSV };
 const HEVC_MF: Encoder = Encoder { name: "hevc_mf", ..MF };
-const X264: Encoder = Encoder { name: "libx264", gpu: false, qsv: false, rgb: false, args: &["-preset", "superfast"] };
+const X264: Encoder = Encoder { name: "libx264", gpu: false, qsv: false, upload: false, rgb: false, args: &["-preset", "superfast"] };
 
 /// Set when Direct3D capture does not work at all (no usable GPU): capture through plain Windows calls.
 static NO_D3D: AtomicBool = AtomicBool::new(false);
 /// Set when the GPU only works without reading the kill feed. Encoding on the CPU would cost the player frames.
 static NO_FEED: AtomicBool = AtomicBool::new(false);
 
-/// Best first. The capture GPU has to do the encoding, so its vendor decides.
+/// Best first. The capture GPU does the encoding if it can, so its vendor decides.
 fn encoders(vendor: u32, hevc: bool) -> Vec<Encoder> {
     let mut list = match vendor {
         _ if !hevc => vec![],
@@ -114,6 +116,9 @@ fn encoders(vendor: u32, hevc: bool) -> Vec<Encoder> {
         0x8086 => vec![QSV, MF, X264, X264],
         _ => vec![MF, X264, X264],
     });
+    // Any other GPU in the PC still beats the CPU.
+    let cpu = list.len() - 2;
+    list.splice(cpu..cpu, [NVENC, AMF, QSV, MF].map(|e| Encoder { upload: true, ..e }));
     list
 }
 
@@ -191,7 +196,7 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64, fe
     let bitrate = if enc.name.starts_with("hevc") { bitrate * 7 / 10 } else { bitrate };
     let scale = if enc.rgb && !s.kind().1 {
         "setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709".into()
-    } else if enc.gpu {
+    } else if enc.gpu && !enc.upload {
         format!(
             // D3D11's default YCbCr matrix is BT.601; untagged frames would claim to be RGB.
             "scale_d3d11=width={}:height={}:format=nv12,setsar=1,setparams=range=tv:colorspace=smpte170m:color_primaries=bt709:color_trc=bt709{}",
@@ -201,7 +206,7 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64, fe
         )
     } else {
         format!(
-            "{}scale={}:{}:out_color_matrix=bt709:out_range=tv,format=yuv420p,setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
+            "{}scale={}:{}:out_color_matrix=bt709:out_range=tv,format=nv12,setsar=1,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709",
             download(), s.w, s.h
         )
     };
@@ -328,6 +333,7 @@ pub fn supervise(app: Arc<App>) {
     let mut session: Option<Session> = None;
     let mut shape = None;
     let mut encoder = 0;
+    let (mut on_cpu, mut gpu_again) = (false, true);
     let mut proven = None;
     let mut tried = None;
     let mut failures = 0;
@@ -346,6 +352,10 @@ pub fn supervise(app: Arc<App>) {
             *app.game.lock().unwrap() = game.clone();
             (failures, retry_at, error) = (0, Instant::now(), None);
             NO_FEED.store(false, Ordering::Relaxed);
+            // A busy driver at startup must not mean the CPU for good. Once is enough: it takes seconds of replay.
+            if on_cpu && std::mem::take(&mut gpu_again) {
+                tried = None;
+            }
         }
 
         if game.as_ref().is_none_or(sys::in_front) || app.recording.lock().unwrap().is_some() {
@@ -436,6 +446,7 @@ pub fn supervise(app: Arc<App>) {
             proven = Some((s.spec.kind(), s.spec.feed));
         }
         let enc = live.map(|s| encoders(s.spec.src.vendor, s.spec.hevc).swap_remove(encoder)).map(|e| (e.name, e.gpu));
+        on_cpu = enc.map_or(on_cpu, |e| !e.1);
         app.set_status(|s| {
             s.game = game.as_ref().map(|g| g.name.clone());
             s.buffering = enc.is_some();

@@ -210,6 +210,9 @@ pub struct Export {
     /// The part of the picture that was zoomed in on: x, y, width, height from 0 to 1.
     #[serde(default)]
     crop: Option<[f64; 4]>,
+    /// Written over the lower part of the picture.
+    #[serde(default)]
+    text: String,
 }
 
 /// Filter that keeps only `crop` and brings it back to the size of the video.
@@ -282,7 +285,7 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         bail!("GIFs can be 20 seconds at most. Shorten the selection.");
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let what = if e.gif { "gif" } else if e.slow { "slow" } else if e.vertical { "vertical" } else if e.max_mb.is_some() { "small" } else if e.crop.is_some() { "zoom" } else if e.volumes.is_some() { "mix" } else { "edit" };
+    let what = if e.gif { "gif" } else if e.slow { "slow" } else if e.vertical { "vertical" } else if e.max_mb.is_some() { "small" } else if e.crop.is_some() { "zoom" } else if !e.text.is_empty() { "text" } else if e.volumes.is_some() { "mix" } else { "edit" };
     let folder = path.parent().context("no folder")?;
     let out = if e.gif {
         let gifs = folder.with_file_name("GIFs");
@@ -293,6 +296,17 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
     };
     let zoomed = e.crop.map(zoom).transpose()?;
     let mut c = recorder::ffmpeg();
+    // The text goes through a file, and its folder is where ffmpeg runs: nothing the player types can end up in the filter.
+    let words = std::env::temp_dir().join(format!("clips-text-{}", chrono::Local::now().timestamp_micros()));
+    let caption = (!e.text.is_empty()).then(|| {
+        c.current_dir(std::env::temp_dir());
+        let font = if cfg!(windows) { "fontfile='C\\:/Windows/Fonts/segoeuib.ttf':" } else { "" };
+        let name = words.file_name().unwrap().to_string_lossy();
+        format!("drawtext={font}textfile={name}:expansion=none:fontcolor=white:borderw=3:bordercolor=black@0.8:fontsize=min(h/12\\,w/16):x=(w-tw)/2:y=h*0.82-th/2")
+    });
+    if caption.is_some() {
+        fs::write(&words, e.text.lines().next().unwrap_or("").chars().take(60).collect::<String>())?;
+    }
     c.args(["-ss", &format!("{:.3}", e.start), "-to", &format!("{:.3}", e.end), "-i"]).arg(path);
     c.args(["-map_metadata", "-1"]); // its moments are at other times now
     let sound = !e.mute && !e.gif;
@@ -308,9 +322,9 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
     }
     if e.gif {
         // Its own color table is what keeps a GIF from looking like one.
-        let speed = zoomed.map_or(String::new(), |z| z + ",") + if e.slow { "setpts=2*PTS," } else { "" };
+        let speed = zoomed.into_iter().chain(caption).map(|f| f + ",").collect::<String>() + if e.slow { "setpts=2*PTS," } else { "" };
         c.args(["-vf", &format!("{speed}fps=15,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3")]);
-    } else if e.vertical || e.slow || e.max_mb.is_some() || zoomed.is_some() {
+    } else if e.vertical || e.slow || e.max_mb.is_some() || zoomed.is_some() || caption.is_some() {
         // Edits happen after the game, so quality per megabyte beats GPU speed here.
         c.args(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k"]);
         let mut filters: Vec<String> = zoomed.into_iter().collect();
@@ -321,6 +335,7 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
         if e.vertical {
             filters.push("crop=trunc(ih*9/32)*2:ih".to_string());
         }
+        filters.extend(caption);
         if let Some(mb) = e.max_mb {
             let kbit = (mb * 8000.0 * 0.92 / length - 96.0).max(100.0);
             let height = if kbit > 4000.0 { 1080 } else if kbit > 1500.0 { 720 } else { 480 };
@@ -348,7 +363,9 @@ pub fn export(path: &Path, e: &Export) -> Result<PathBuf> {
     if !e.gif {
         c.args(["-movflags", "+faststart"]);
     }
-    render(c, out)
+    let done = render(c, out);
+    let _ = fs::remove_file(words);
+    done
 }
 
 /// Runs an edit out of the game's way and leaves nothing half-written behind.
@@ -394,23 +411,32 @@ pub fn convert_sound(from: &Path, to: &Path) -> Result<()> {
     Ok(fs::rename(new, to)?)
 }
 
-/// Several clips, one after the other, as one 1080p video.
-pub fn montage(app: &App, paths: &[PathBuf]) -> Result<PathBuf> {
+/// Several clips, one after the other, as one 1080p video. `tight` keeps only the action of each.
+pub fn montage(app: &App, paths: &[PathBuf], tight: bool, music: Option<&Path>) -> Result<PathBuf> {
     if !(2..=30).contains(&paths.len()) {
         bail!("Choose 2 to 30 clips");
     }
     let game_of = |p: &PathBuf| p.ancestors().nth(2).and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
     let game = game_of(&paths[0]).filter(|g| paths.iter().all(|p| game_of(p).as_ref() == Some(g)));
     let out = file_for(app, game.as_deref().unwrap_or("Mixed"), "Clips", "Montage", "mp4")?;
-    render(montage_command(paths)?, out)
+    render(montage_command(paths, tight, music)?, out)
 }
 
-fn montage_command(paths: &[PathBuf]) -> Result<Command> {
+/// The part of a clip from just before its first kill to just after its last.
+fn action(length: f64, moments: &[(f32, String)]) -> (f64, f64) {
+    let kills = || moments.iter().filter(|m| m.1 != "death").map(|m| length - m.0 as f64).filter(|at| (0.0..=length).contains(at));
+    let (first, last) = (kills().fold(length, f64::min), kills().fold(0.0, f64::max));
+    if first > last { (0.0, length) } else { ((first - 3.0).max(0.0), (last + 2.0).min(length)) }
+}
+
+fn montage_command(paths: &[PathBuf], tight: bool, music: Option<&Path>) -> Result<Command> {
     let mut c = recorder::ffmpeg();
     let (mut graph, mut pads) = (String::new(), String::new());
     for (i, p) in paths.iter().enumerate() {
         let length = duration(p).context("Only videos can go into a montage")?;
-        c.arg("-i").arg(p);
+        let (start, end) = if tight { action(length, &details(p)?.moments) } else { (0.0, length) };
+        let length = end - start;
+        c.args(["-ss", &format!("{start:.3}"), "-t", &format!("{length:.3}"), "-i"]).arg(p);
         graph += &format!(
             "[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:-1:-1,setsar=1,fps=60,format=yuv420p[v{i}];"
         );
@@ -422,7 +448,13 @@ fn montage_command(paths: &[PathBuf]) -> Result<Command> {
         };
         pads += &format!("[v{i}][a{i}]");
     }
-    c.args(["-filter_complex", &format!("{graph}{pads}concat=n={}:v=1:a=1[v][a]", paths.len()), "-map", "[v]", "-map", "[a]"]);
+    let n = paths.len();
+    graph += &format!("{pads}concat=n={n}:v=1:a=1[v][{}]", if music.is_some() { "game" } else { "a" });
+    if let Some(music) = music {
+        c.args(["-stream_loop", "-1", "-i"]).arg(music);
+        graph += &format!(";[{n}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=0.4[music];[game][music]amix=duration=first:normalize=0,alimiter=level=0[a]");
+    }
+    c.args(["-filter_complex", &graph, "-map", "[v]", "-map", "[a]"]);
     c.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k", "-map_metadata", "-1", "-movflags", "+faststart"]);
     Ok(c)
 }
@@ -436,6 +468,16 @@ mod tests {
         assert_eq!(clean("a/b: \"c\"?."), "a b   c");
         assert_eq!(clean("..\\..\\x"), ".. .. x");
         assert_eq!(clean(".."), "");
+    }
+
+    #[test]
+    fn action_is_from_first_to_last_kill() {
+        let at = |m: &[(f32, &str)]| action(30.0, &m.iter().map(|(t, id)| (*t, id.to_string())).collect::<Vec<_>>());
+        assert_eq!(at(&[(20.0, "kill"), (14.0, "kill"), (14.0, "double"), (5.0, "death")]), (7.0, 18.0));
+        assert_eq!(at(&[(29.0, "kill"), (0.5, "kill")]), (0.0, 30.0));
+        assert_eq!(at(&[]), (0.0, 30.0));
+        assert_eq!(at(&[(5.0, "death")]), (0.0, 30.0));
+        assert_eq!(at(&[(40.0, "kill")]), (0.0, 30.0), "from before the clip");
     }
 
     #[test]
@@ -466,7 +508,7 @@ mod tests {
         assert_eq!(details(&clip).unwrap().moments, [(4.5, "kill".to_string()), (2.25, "double".to_string())]);
         assert!((duration(&clip).unwrap() - 6.0).abs() < 0.2);
 
-        let cut = || Export { start: 1.5, end: 3.5, vertical: false, mute: false, slow: false, gif: false, max_mb: None, volumes: None, crop: None };
+        let cut = || Export { start: 1.5, end: 3.5, vertical: false, mute: false, slow: false, gif: false, max_mb: None, volumes: None, crop: None, text: String::new() };
         let a = export(&clip, &cut()).unwrap();
         assert!((duration(&a).unwrap() - 2.0).abs() < 0.15, "{:?}", duration(&a));
         let kept = details(&a).unwrap();
@@ -498,17 +540,36 @@ mod tests {
 
         assert!(has_sound(&clip) && !has_sound(&small));
         for path in [&clip, &small] {
-            let slow = export(path, &Export { slow: true, vertical: false, mute: false, max_mb: None, start: 0.0, end: 1.5, gif: false, volumes: None, crop: None }).unwrap();
+            let slow = export(path, &Export { slow: true, vertical: false, mute: false, max_mb: None, start: 0.0, end: 1.5, gif: false, volumes: None, crop: None, text: String::new() }).unwrap();
             assert!((duration(&slow).unwrap() - 3.0).abs() < 0.2, "{:?}", duration(&slow));
             fs::remove_file(slow).unwrap();
         }
-        let gif = export(&clip, &Export { gif: true, vertical: false, mute: false, slow: false, max_mb: None, start: 0.0, end: 1.0, volumes: None, crop: None }).unwrap();
+        let gif = export(&clip, &Export { gif: true, vertical: false, mute: false, slow: false, max_mb: None, start: 0.0, end: 1.0, volumes: None, crop: None, text: String::new() }).unwrap();
         assert!(gif.ends_with("Game/GIFs/Clip.gif") && gif.metadata().unwrap().len() > 1000);
         let shot = frame(&clip, 5.95, Some([0.0, 0.0, 0.5, 0.5])).unwrap();
         assert!(shot.ends_with("Game/Screenshots/Clip.png"));
         // One clip with sound, one without, different shapes.
-        let joined = render(montage_command(&[clip.clone(), small.clone()]).unwrap(), dir.join("joined.mp4")).unwrap();
+        let joined = render(montage_command(&[clip.clone(), small.clone()], false, None).unwrap(), dir.join("joined.mp4")).unwrap();
         assert!((duration(&joined).unwrap() - 8.0).abs() < 0.3, "{:?}", duration(&joined));
+        // The music is only one second long and has to repeat.
+        let mut c = recorder::ffmpeg();
+        c.args(["-f", "lavfi", "-i", "sine=f=3000:d=1"]).arg(dir.join("music.wav"));
+        recorder::run(c).unwrap();
+        let joined = render(montage_command(&[clip.clone(), clip.clone(), small.clone()], true, Some(&dir.join("music.wav"))).unwrap(), dir.join("tight.mp4")).unwrap();
+        assert!((duration(&joined).unwrap() - 13.5).abs() < 0.2, "{:?}", duration(&joined));
+        let mut c = recorder::ffmpeg();
+        c.args(["-loglevel", "info", "-ss", "8", "-i"]).arg(&joined).args(["-af", "bandpass=f=3000:w=20,volumedetect", "-f", "null", "-"]);
+        let heard = String::from_utf8_lossy(&c.output().unwrap().stderr).into_owned();
+        assert!(heard.split("mean_volume: ").nth(1).unwrap().split(' ').next().unwrap().parse::<f32>().unwrap() > -40.0, "{heard}");
+        // Bright pixels where the text goes: some with it, none without. The words try to break out of the filter.
+        let white = |text: &str| {
+            let out = export(&clip, &Export { text: text.into(), crop: Some([0.0, 0.0, 1.0, 1.0]), ..cut() }).unwrap();
+            let rgb = recorder::ffmpeg().arg("-i").arg(&out).args(["-frames:v", "1", "-vf", "crop=iw:ih/8:0:ih*0.76", "-f", "rawvideo", "-pix_fmt", "gray", "-"]).output().unwrap().stdout;
+            fs::remove_file(out).unwrap();
+            rgb.iter().filter(|p| **p > 250).count()
+        };
+        let (none, some) = (white(""), white("it's 100%, \\ [x]: ünd=1;"));
+        assert!(some > none + 200, "{none} {some}");
         fs::remove_dir_all(dir.join("Game/GIFs")).unwrap();
         fs::remove_dir_all(dir.join("Game/Screenshots")).unwrap();
 
