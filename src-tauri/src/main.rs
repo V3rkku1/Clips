@@ -116,7 +116,6 @@ impl App {
                 if sound {
                     self.beep();
                 }
-                let _ = self.handle.emit("saved", path);
                 let kind = path.parent().and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy();
                 // The date and time at the end say nothing right now.
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().rsplitn(3, ' ').last().unwrap_or("").to_string();
@@ -132,6 +131,7 @@ impl App {
         }
         if let Ok(path) = result {
             library::tidy(self, path);
+            let _ = self.handle.emit("saved", path); // last, so the window shows what is left
         }
     }
 }

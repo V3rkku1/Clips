@@ -151,14 +151,14 @@ fn clipper(app: Arc<App>, rx: mpsc::Receiver<Event>) {
                 let seconds = p.first.elapsed().as_secs_f32() + before;
                 let whole = app.ring.lock().unwrap().seconds() >= seconds;
                 let saved = recorder::save_clip(&app, seconds, &title(&p.best, app.current_map().as_deref()));
-                app.emit_saved(&saved, true);
-                if let Ok(path) = saved {
+                if let Ok(path) = &saved {
                     // The triple kill shows all of the double kill saved moments ago: keep one.
                     if let Some((_, old)) = last.take().filter(|(first, _)| whole && *first >= p.first) {
                         library::replaced(&app, &old);
                     }
-                    last = Some((p.first, path));
+                    last = Some((p.first, path.clone()));
                 }
+                app.emit_saved(&saved, true); // the window looks at the folder again now
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }

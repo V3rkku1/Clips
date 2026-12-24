@@ -105,7 +105,9 @@ fn excess(items: &[Item], limit: u64, favorites: &BTreeSet<PathBuf>, newest: &Pa
 /// Removes an auto clip whose moments are all in a newer one, unless the player already marked it.
 pub fn replaced(app: &App, old: &Path) {
     if !app.cfg.read().unwrap().favorites.contains(old) && old.exists() {
-        let _ = trash::delete(old);
+        if let Err(e) = trash::delete(old) {
+            eprintln!("could not replace {}: {e}", old.display());
+        }
     }
 }
 
