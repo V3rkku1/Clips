@@ -384,14 +384,16 @@ pub fn supervise(app: Arc<App>) {
                     // switching modes). Falling back to the CPU would only make it permanent.
                     retry_at = Instant::now() + Duration::from_secs(3);
                     error = Some(format!("Waiting for the screen: {why}"));
-                } else if failures >= 2 {
+                } else if failures >= 2 || list[encoder].upload {
                     failures = 0;
                     encoder += 1;
                     if list[encoder - 1].gpu && !list.get(encoder).is_some_and(|e| e.gpu) {
                         // Out of GPU encoders. The kill feed may be why, so once more without it.
                         // If that was not it, bring it back and go on to the CPU.
-                        NO_FEED.store(s.spec.feed, Ordering::Relaxed);
-                        if s.spec.feed {
+                        // No need when it already failed without the feed.
+                        let again = s.spec.feed && !on_cpu;
+                        NO_FEED.store(again, Ordering::Relaxed);
+                        if again {
                             encoder = 0;
                         }
                     }
