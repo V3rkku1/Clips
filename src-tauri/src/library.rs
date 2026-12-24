@@ -102,6 +102,13 @@ fn excess(items: &[Item], limit: u64, favorites: &BTreeSet<PathBuf>, newest: &Pa
     out
 }
 
+/// Removes an auto clip whose moments are all in a newer one, unless the player already marked it.
+pub fn replaced(app: &App, old: &Path) {
+    if !app.cfg.read().unwrap().favorites.contains(old) && old.exists() {
+        let _ = trash::delete(old);
+    }
+}
+
 /// Keeps the library within the limit from Settings, by way of the recycle bin.
 pub fn tidy(app: &App, newest: &Path) {
     let cfg = app.cfg.read().unwrap().clone();

@@ -8,6 +8,12 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.5.2**
+- Fixed: a 3K clip could miss the first kills. Clips now start before the first kill of the streak, up to a minute back
+- One clip per streak: a 3K replaces the 2K it contains, which goes to the Recycle Bin. Favorites stay
+- VALORANT kill marks sit at the moment of the kill, not a few seconds later
+- Clips made since your last visit are marked "New"
+
 **New in 0.5.1**
 - Library as an even grid of cards, and clips open next to the sidebar with more clips on the right
 - Your own sound effect for saved clips: mp3, wav and others

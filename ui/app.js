@@ -161,6 +161,7 @@ function card(i) {
   const thumb = el('div', { className: 'thumb' }, picture(i), isImage(i) ? null : el('span', { className: 'long', textContent: time(i.seconds) }));
   const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey ? pick(i) : openViewer(i) }, thumb,
     t && el('span', { className: 'tag', textContent: t }),
+    isNew(i) ? el('span', { className: 'new', textContent: 'New' }) : null,
     el('span', { className: 'about' }, el('b', { textContent: label(i) }),
       el('small', { textContent: [game ? '' : i.game, ago(i.time)].filter(Boolean).join(' · ') })));
   if (picked) b.setAttribute('aria-pressed', String(order >= 0));
@@ -176,6 +177,11 @@ function visible() {
   const list = items.filter(i => page.test(i) && (!game || i.game === game) && (!filter || tag(i) === filter) && words.every(w => `${i.name} ${i.game}`.toLowerCase().includes(w)));
   return sort === 'time' ? list : list.sort((a, b) => (b[sort] ?? 0) - (a[sort] ?? 0));
 }
+
+/** Clips made since the last time the window was opened. */
+const since = +(localStorage.visit ?? Date.now()), watched = new Set();
+localStorage.visit = Date.now();
+const isNew = i => i.time > since && !watched.has(i.path);
 
 const cardSize = px => $('view').style.setProperty('--card', `${px}px`);
 cardSize(localStorage.card ?? 240);
@@ -289,6 +295,7 @@ const range = { start: 0, end: 0 };
 
 function openViewer(i) {
   current = i;
+  watched.add(i.path);
   const isVideo = !isImage(i);
   $('viewer').classList.toggle('image', !isVideo);
   $('v-name').value = label(i);
@@ -298,7 +305,7 @@ function openViewer(i) {
   const list = visible(), at = list.findIndex(x => x.path === i.path);
   $('v-more').replaceChildren(...[...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].slice(0, 40).map(x =>
     el('button', { className: 'next', title: x.name, onclick: () => openViewer(x) },
-      el('span', { className: 'thumb' }, picture(x), isImage(x) ? null : el('span', { className: 'long', textContent: time(x.seconds) })),
+      el('span', { className: 'thumb' }, picture(x), isImage(x) ? null : el('span', { className: 'long', textContent: time(x.seconds) }), tag(x) ? el('span', { className: 'tag', textContent: tag(x) }) : null),
       el('span', {}, el('b', { textContent: label(x) }), el('small', { textContent: x.game }), el('small', { textContent: ago(x.time) })))));
   document.querySelector('.v-side').scrollTop = 0;
   $('v-fav').classList.toggle('on', isFavorite(i));
@@ -446,7 +453,7 @@ function drawMoments(list) {
     if (last && at - last.at < .3) { if (id !== 'death' && order.indexOf(id) > order.indexOf(last.id)) last.id = id; }
     else best.push({ at, id });
   }
-  stops = best.map(b => Math.max(b.at - 1.5, 0));
+  stops = best.map(b => Math.max(b.at - 2.5, 0));
   $('moments').replaceChildren(...best.map((b, n) => el('button', { className: b.id, title: `Jump to ${time(b.at)}`, style: `left:calc(6px + ${b.at / current.seconds} * (100% - 12px))`, onclick: () => jump(stops[n]) },
     b.id === 'kill' ? 'Kill' : EVENTS[b.id])));
 }
@@ -590,7 +597,7 @@ function estimate() {
   if (!out) return;
   // Same formula as Config::bitrate.
   const rate = (config.hevc ? .7 : 1) * (config.height || status.height || 1080) ** 2 * 16 / 9 * 60 * (config.fps / 60) ** .7 * [.08, .16, .25][config.quality];
-  const seconds = Math.max(config.seconds, config.hotkeys.long ? config.longSeconds : 0, config.cs2On || config.valorantOn || config.lolOn ? config.before + config.after + 30 : 0);
+  const seconds = Math.max(config.seconds, config.hotkeys.long ? config.longSeconds : 0, config.cs2On || config.valorantOn || config.lolOn ? config.before + config.after + 60 : 0);
   const size = rate / 8 * seconds;
   out.textContent = `A ${span(config.seconds)} clip is about ${bytes(rate / 8 * config.seconds)}. The buffer uses about ${bytes(size)} of ${size > 2 ** 30 ? 'disk space' : 'memory'}.`;
 }
@@ -657,8 +664,8 @@ async function renderSettings() {
 
     title('Auto clips'),
     group(
-      row('Before the play', slider('Seconds before', config.before, [3, 60, 1], span, x => { set({ before: x }); estimate(); })),
-      row('After the play', slider('Seconds after', config.after, [0, 20, 1], span, x => { set({ after: x }); estimate(); }), 'A second kill in this time joins the same clip'),
+      row('Before the play', slider('Seconds before', config.before, [3, 60, 1], span, x => { set({ before: x }); estimate(); }), 'Counted from the first kill of a 2K, 3K, 4K or ace'),
+      row('After the play', slider('Seconds after', config.after, [0, 20, 1], span, x => { set({ after: x }); estimate(); }), 'If the streak goes on later, the longer clip replaces the shorter one'),
       switchRow('Deathmatch and arcade modes', 'arcade', 'Also warmup, Arms Race, Team Deathmatch, Spike Rush, URF. Your clip key always works.'),
     ),
     el('div', { className: 'group' },

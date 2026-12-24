@@ -78,9 +78,9 @@ impl App {
         }
     }
 
-    pub fn mark(&self, event: &str) {
+    pub fn mark(&self, event: &str, at: Instant) {
         let mut m = self.marks.lock().unwrap();
-        m.push_back((Instant::now(), event.into()));
+        m.push_back((at, event.into()));
         if m.len() > 100 {
             m.pop_front();
         }

@@ -189,6 +189,6 @@ mod tests {
         let c: Config = serde_json::from_str(old).unwrap();
         assert_eq!((c.seconds, c.hotkeys.clip.as_str()), (30, "F6"));
         assert_eq!(c.hotkeys.long, "Shift+F8");
-        assert_eq!(c.buffer_seconds(), 60);
+        assert_eq!(c.buffer_seconds(), 74);
     }
 }

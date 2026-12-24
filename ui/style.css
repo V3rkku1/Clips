@@ -112,9 +112,12 @@ h1 small { font-size: 13px; font-weight: 500; letter-spacing: 0; color: var(--di
 .clip { position: relative; display: block; width: 100%; text-align: left; border-radius: 12px; background: var(--panel); transition: background .15s; }
 .clip:hover { background: var(--control); }
 .thumb { position: relative; aspect-ratio: 16/9; border-radius: 12px; overflow: hidden; background: var(--panel); }
-.thumb > :not(.long) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.thumb > :not(.long, .tag) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .thumb img { opacity: 0; transition: opacity .2s, scale .35s var(--ease); }
 .clip:hover img { scale: 1.035; }
+.new { position: absolute; right: 12px; bottom: 34px; font-size: 11px; font-weight: 700; color: var(--tape); }
+.cell:hover .new { opacity: 0; }
+.next .tag { left: 5px; top: 5px; font-size: 10px; padding: 3px 5px; z-index: 1; }
 .long { position: absolute; z-index: 1; right: 8px; bottom: 8px; padding: 2px 7px; border-radius: 7px; background: #0a0c11cc; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .thumb img.ready { opacity: 1; }
 .thumb::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }

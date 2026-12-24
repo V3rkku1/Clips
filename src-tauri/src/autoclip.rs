@@ -3,22 +3,23 @@
 use crate::{
     App,
     killfeed::{self, Row},
-    recorder, sys,
+    library, recorder, sys,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-/// How long a multi-kill may keep growing one clip.
-pub const STREAK_SECONDS: u32 = 30;
+/// How far back a clip reaches for the first kill of a multi-kill. The buffer has to hold it.
+pub const STREAK_SECONDS: u32 = 60;
+const STREAK: Duration = Duration::from_secs(STREAK_SECONDS as u64);
 const PORT: u16 = 38476;
 /// Rarest last: the best event names the clip.
 const EVENTS: [(&str, &str); 11] = [
@@ -82,12 +83,44 @@ struct Event {
     id: &'static str,
     /// The gun behind every kill of the round, if it was only one.
     weapon: Option<String>,
+    /// When it began: for a triple kill, the first of the three.
+    first: Instant,
+}
+
+/// The last kills, to find where a multi-kill began, also when single kills are not clipped.
+#[derive(Default)]
+struct Kills(Vec<Instant>);
+
+impl Kills {
+    /// Says when something that just happened at `at` began.
+    fn began(&mut self, id: &str, at: Instant) -> Instant {
+        if id == "kill" {
+            self.0.push(at);
+        }
+        let n = if id == "penta" { 5 } else { MULTI.iter().position(|m| *m == id).map_or(1, |i| i + 2) };
+        if n == 1 {
+            return at;
+        }
+        let first = self.0[self.0.len().saturating_sub(n)..].iter().copied().find(|k| at.saturating_duration_since(*k) <= STREAK);
+        self.0.drain(..self.0.len().saturating_sub(5));
+        first.unwrap_or(at)
+    }
 }
 
 struct Pending {
     first: Instant,
     due: Instant,
     best: Event,
+}
+
+impl Pending {
+    /// Another event joins the clip. It ends `after` the last one, but never outgrows the buffer.
+    fn add(old: Option<Pending>, e: Event, now: Instant, after: Duration) -> Pending {
+        let Some(p) = old else { return Pending { first: e.first, due: now + after, best: e } };
+        let first = p.first.min(e.first);
+        let due = if now.saturating_duration_since(first) > STREAK { p.due } else { now + after };
+        Pending { first, due, best: if rank(p.best.id) >= rank(e.id) { p.best } else { e } }
+    }
 }
 
 /// "Triple Kill with AK-47 on Mirage"
@@ -101,6 +134,7 @@ fn title(e: &Event, map: Option<&str>) -> String {
 /// Waits for the action to end so a triple kill is one clip, not three.
 fn clipper(app: Arc<App>, rx: mpsc::Receiver<Event>) {
     let mut pending: Option<Pending> = None;
+    let mut last: Option<(Instant, PathBuf)> = None;
     loop {
         let event = match &pending {
             Some(p) => rx.recv_timeout(p.due.saturating_duration_since(Instant::now())),
@@ -111,20 +145,20 @@ fn clipper(app: Arc<App>, rx: mpsc::Receiver<Event>) {
             (c.before as f32, Duration::from_secs(c.after as u64))
         };
         match event {
-            Ok(e) => {
-                let now = Instant::now();
-                let first = pending.as_ref().map_or(now, |p| p.first);
-                let due = (now + after).min(first + after + Duration::from_secs(STREAK_SECONDS as u64));
-                let best = match pending.take() {
-                    Some(p) if rank(p.best.id) >= rank(e.id) => p.best,
-                    _ => e,
-                };
-                pending = Some(Pending { first, due, best });
-            }
+            Ok(e) => pending = Some(Pending::add(pending.take(), e, Instant::now(), after)),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let p = pending.take().unwrap();
                 let seconds = p.first.elapsed().as_secs_f32() + before;
-                app.emit_saved(&recorder::save_clip(&app, seconds, &title(&p.best, app.current_map().as_deref())), true);
+                let whole = app.ring.lock().unwrap().seconds() >= seconds;
+                let saved = recorder::save_clip(&app, seconds, &title(&p.best, app.current_map().as_deref()));
+                app.emit_saved(&saved, true);
+                if let Ok(path) = saved {
+                    // The triple kill shows all of the double kill saved moments ago: keep one.
+                    if let Some((_, old)) = last.take().filter(|(first, _)| whole && *first >= p.first) {
+                        library::replaced(&app, &old);
+                    }
+                    last = Some((p.first, path));
+                }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
@@ -157,15 +191,22 @@ pub fn install_cs2(steam: &Path) -> Result<bool> {
 fn cs2_listen(app: &App, tx: mpsc::Sender<Event>) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", PORT)).with_context(|| format!("port {PORT} is taken"))?;
     let mut last = None;
+    let mut kills = Kills::default();
     for stream in listener.incoming().flatten() {
         let Ok(state) = read_post(stream) else { continue };
         let events = cs2_events(&mut last, &state);
         *app.map.lock().unwrap() = state["map"]["name"].as_str().map(map_name);
-        events.iter().for_each(|e| app.mark(e));
+        let now = Instant::now();
+        events.iter().for_each(|e| app.mark(e, now));
         let weapon = last.as_ref().and_then(|s| s.weapon.clone());
         let cfg = app.cfg.read().unwrap();
         if cfg.enabled && cfg.cs2_on && (cfg.arcade || !cs2_arcade(&state["map"])) {
-            events.into_iter().filter(|e| cfg.cs2.contains(*e)).try_for_each(|id| tx.send(Event { id, weapon: weapon.clone() }))?;
+            for id in events {
+                let first = kills.began(id, now);
+                if cfg.cs2.contains(id) {
+                    tx.send(Event { id, weapon: weapon.clone(), first })?;
+                }
+            }
         }
     }
     Ok(())
@@ -296,7 +337,7 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
     }
     let mut out = Vec::new();
     if now.kills > kills {
-        out.push("kill");
+        out.extend((kills..now.kills).map(|_| "kill"));
         out.extend(multi(kills, now.kills));
         if now.headshots > headshots {
             out.push("headshot");
@@ -334,6 +375,7 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     let game = app.game.lock().unwrap().clone();
     let mut feed = Feed::default();
     let mut round = Round::default();
+    let mut kills = Kills::default();
     while valorant_on(app) {
         // The recorder sends four pictures a second.
         thread::sleep(Duration::from_millis(50));
@@ -342,17 +384,22 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
         if !game.as_ref().is_some_and(sys::in_front) {
             continue;
         }
-        for kill in feed.update(&killfeed::own_rows(&frame.rgb, frame.width), Instant::now()) {
+        for (kill, at) in feed.update(&killfeed::own_rows(&frame.rgb, frame.width), Instant::now()) {
             // No answer means clip: better one too many.
             let live = valorant_match().unwrap_or_default();
             let cfg = app.cfg.read().unwrap().clone();
             if live.menus {
                 continue;
             }
-            let events = round.event(kill, live.score, Instant::now());
-            events.iter().for_each(|e| app.mark(e));
+            let events = round.event(kill, live.score, at);
+            events.iter().for_each(|e| app.mark(e, at));
             if cfg.arcade || !live.arcade {
-                events.into_iter().filter(|e| cfg.valorant.contains(*e)).try_for_each(|id| tx.send(Event { id, weapon: None }))?;
+                for id in events {
+                    let first = kills.began(id, at);
+                    if cfg.valorant.contains(id) {
+                        tx.send(Event { id, weapon: None, first })?;
+                    }
+                }
             }
         }
     }
@@ -387,12 +434,17 @@ fn lol_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     let me = get("activeplayername")?.as_str().context("spectating")?.to_string();
     let arcade = lol_arcade(get("gamestats")?["gameMode"].as_str().unwrap_or(""));
     let mut last = None;
+    let mut kills = Kills::default();
     while active() {
         let events = lol_events(&mut last, &me, &get("eventdata")?);
-        events.iter().for_each(|e| app.mark(e));
-        let cfg = app.cfg.read().unwrap().clone();
-        let wanted = events.into_iter().filter(|e| cfg.lol.contains(*e) && (cfg.arcade || !arcade));
-        wanted.into_iter().try_for_each(|id| tx.send(Event { id, weapon: None }))?;
+        let (now, cfg) = (Instant::now(), app.cfg.read().unwrap().clone());
+        for id in events {
+            app.mark(id, now);
+            let first = kills.began(id, now);
+            if cfg.lol.contains(id) && (cfg.arcade || !arcade) {
+                tx.send(Event { id, weapon: None, first })?;
+            }
+        }
         thread::sleep(Duration::from_secs(1));
     }
     Ok(())
@@ -537,12 +589,13 @@ struct Entry {
     times: u32,
 }
 
-/// Turns rows that stay on screen for seconds into kills (true) and deaths (false) that happen once.
+/// Turns rows that stay on screen for seconds into kills (true) and deaths (false) that happen once,
+/// with the time they showed up.
 #[derive(Default)]
 struct Feed(Vec<Entry>);
 
 impl Feed {
-    fn update(&mut self, rows: &[Row], now: Instant) -> Vec<bool> {
+    fn update(&mut self, rows: &[Row], now: Instant) -> Vec<(bool, Instant)> {
         // A flash or an open menu can hide a row for most of its life.
         self.0.retain(|e| now - e.seen < Duration::from_secs(2) || now - e.first < Duration::from_secs(6));
         let mut out = Vec::new();
@@ -565,7 +618,7 @@ impl Feed {
             entry.times += 1;
             // Three sightings: not a row sliding in, not scenery passing by.
             if entry.times == 3 {
-                out.push(row.kill);
+                out.push((row.kill, entry.first));
             }
         }
         out
@@ -597,7 +650,7 @@ mod tests {
         let mut other = state(5, 0, 9, "Rifle");
         other["player"]["steamid"] = json!("2");
         assert!(cs2_events(&mut s, &other).is_empty(), "spectated player");
-        assert_eq!(cs2_events(&mut s, &state(5, 1, 1, "Knife")), ["kill", "quad", "ace", "knife", "death"]);
+        assert_eq!(cs2_events(&mut s, &state(5, 1, 1, "Knife")), ["kill", "kill", "quad", "ace", "knife", "death"]);
         assert!(cs2_events(&mut s, &state(0, 0, 1, "Rifle")).is_empty(), "new round");
         assert_eq!(cs2_events(&mut s, &state(1, 0, 1, "Rifle")), ["kill"]);
         let mut over = state(1, 0, 1, "Rifle");
@@ -621,10 +674,42 @@ mod tests {
         assert_eq!(play(3, "weapon_deagle"), None, "two guns");
         assert_eq!(play(4, "weapon_deagle"), None);
         play(0, "weapon_awp");
-        let e = Event { id: "kill", weapon: play(1, "weapon_awp") };
+        let e = Event { id: "kill", weapon: play(1, "weapon_awp"), first: Instant::now() };
         assert_eq!(title(&e, Some(&map_name("de_dust2"))), "Kill with AWP on Dust 2");
         assert_eq!(title(&Event { id: "win", ..e }, Some(&map_name("workshop/123/de_ancient_night"))), "Match Win on Ancient Night");
-        assert_eq!(title(&Event { id: "ace", weapon: None }, None), "Ace");
+        assert_eq!(title(&Event { id: "ace", weapon: None, first: Instant::now() }, None), "Ace");
+    }
+
+    /// Only multi-kills are clipped, yet the clip has to show the first kill.
+    #[test]
+    fn clips_reach_the_first_kill() {
+        let t = Instant::now() + Duration::from_secs(100);
+        let at = |s| t + Duration::from_secs(s);
+        let after = Duration::from_secs(4);
+        let mut kills = Kills::default();
+        assert_eq!(kills.began("kill", t - Duration::from_secs(90)), t - Duration::from_secs(90)); // last round
+        kills.began("kill", at(0));
+        kills.began("kill", at(20));
+        let double = Event { id: "double", weapon: None, first: kills.began("double", at(20)) };
+        assert_eq!(double.first, at(0));
+        // The clip of the double is long saved when the third kill comes.
+        kills.began("kill", at(45));
+        let triple = Event { id: "triple", weapon: None, first: kills.began("triple", at(45)) };
+        let p = Pending::add(None, triple, at(45), after);
+        assert_eq!((p.first, p.due), (at(0), at(49)));
+        kills.began("kill", at(48));
+        let quad = Event { id: "quad", weapon: None, first: kills.began("quad", at(48)) };
+        let p = Pending::add(Some(p), quad, at(48), after);
+        assert_eq!((p.first, p.due, p.best.id), (at(0), at(52), "quad"));
+        let late = Event { id: "death", weapon: None, first: at(61) };
+        assert_eq!(Pending::add(Some(p), late, at(61), after).due, at(52), "more would push the first kill out of the buffer");
+        // Two kills in one report, nothing known from before.
+        let mut kills = Kills::default();
+        assert_eq!(["kill", "kill", "double"].map(|id| kills.began(id, at(5))), [at(5); 3]);
+        // The first kill is out of reach: from the second on.
+        let mut kills = Kills::default();
+        for s in [0, 30, 80] { kills.began("kill", at(s)); }
+        assert_eq!(kills.began("triple", at(80)), at(30));
     }
 
     #[test]
@@ -686,7 +771,7 @@ mod tests {
         let t = Instant::now();
         let mut look = |ms, rows: &[(bool, usize, usize)]| {
             let rows: Vec<_> = rows.iter().map(|&(kill, split, top)| Row { kill, split, top }).collect();
-            f.update(&rows, t + Duration::from_millis(ms))
+            f.update(&rows, t + Duration::from_millis(ms)).into_iter().map(|k| k.0).collect::<Vec<_>>()
         };
         assert!(look(0, &[(true, 350, 28)]).is_empty());
         assert!(look(250, &[(true, 351, 28)]).is_empty(), "twice is not enough");
