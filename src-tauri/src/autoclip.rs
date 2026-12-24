@@ -637,7 +637,8 @@ struct Feed(Vec<Entry>);
 impl Feed {
     fn update(&mut self, rows: &[Row], now: Instant) -> Vec<(bool, Instant)> {
         // A flash or an open menu can hide a row for most of its life.
-        self.0.retain(|e| now - e.seen < Duration::from_secs(2) || now - e.first < Duration::from_secs(6));
+        // But scenery that looked like a row now and then must not add up to one.
+        self.0.retain(|e| now - e.seen < Duration::from_secs(1) || e.times >= 3 && (now - e.seen < Duration::from_secs(2) || now - e.first < Duration::from_secs(6)));
         let mut out = Vec::new();
         for row in rows {
             // Each entry stands for one row: two victims with names of equal width are two kills.
@@ -854,9 +855,34 @@ mod tests {
         for ms in [23_000, 23_250, 23_500] {
             assert!(look(ms, &[(true, 340, 28)]).is_empty(), "still one kill");
         }
+        // Flickers of scenery, then a real kill.
+        for ms in [30_000, 30_250, 33_000] {
+            assert!(look(ms, &[(true, 366, 54)]).is_empty());
+        }
+        assert!(look(34_000, &[(true, 368, 28)]).is_empty() && look(34_250, &[(true, 368, 28)]).is_empty());
+        assert_eq!(look(34_500, &[(true, 368, 28)]), [true]);
         look(40_000, &[(false, 300, 28)]);
         look(40_250, &[(false, 300, 28)]);
         assert_eq!(look(40_500, &[(false, 300, 28)]), [false]);
+    }
+
+    /// What the app makes of a match: CLIPS_FRAMES=<raw pictures, 30 a second> cargo test real_match -- --nocapture
+    #[test]
+    fn real_match() {
+        let Ok(dir) = std::env::var("CLIPS_FRAMES") else { return };
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
+        files.sort();
+        let rows: Vec<_> = files.iter().map(|f| killfeed::own_rows(&std::fs::read(f).unwrap(), 462)).collect();
+        let t = Instant::now();
+        for start in 0..8 {
+            let mut feed = Feed::default();
+            for i in (start..).map(|n| start + (n - start) * 15 / 2).take_while(|i| *i < rows.len()) {
+                let at = |i: usize| t + Duration::from_secs_f32(i as f32 / 30.0);
+                for (kill, first) in feed.update(&rows[i], at(i)) {
+                    println!("start {start}: {} at {:.1} s", if kill { "kill" } else { "death" }, (first - t).as_secs_f32());
+                }
+            }
+        }
     }
 
     #[test]

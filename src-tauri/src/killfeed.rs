@@ -137,15 +137,17 @@ fn own_row(yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -
     if count(&t[..split]) >= 20 && count(&r[split..]) >= 14 && count(&r[end - 62..end - 38]) >= 8 {
         let strong: Vec<usize> = (0..split.saturating_sub(30)).filter(|x| yellow_at(*x) >= 7).collect();
         let near = |l: usize| strong.iter().filter(|x| (l..l + PORTRAIT).contains(x)).count();
-        // max_by_key keeps the last of equals; the leftmost one is wanted.
-        if let Some(&left) = strong.iter().rev().max_by_key(|l| near(**l)) {
+        // The frame begins with a solid edge. Flowers and leaves behind a teammate's row are yellow here and there.
+        let solid = |l: usize| (l..).map_while(|x| strong.binary_search(&x).ok().map(|_| yellow_at(x))).sum::<u16>() >= 35;
+        let edges = strong.iter().copied().filter(|x| !strong.contains(&x.wrapping_sub(1)) && solid(*x));
+        let mine = |left: &usize| {
             let text = split.saturating_sub(left + PORTRAIT);
-            let first_teal = (left + 1..end).find(|x| teal.at(*x, top, bottom) >= 8)?;
             // A teammate's portrait has teal behind it: yellow next to that is not a frame.
-            if near(left) >= 4 && first_teal >= left + 28 && text > 30 && count(&t[left + 30..split]) * 10 >= text * 3 {
-                let sum = (left..(left + PORTRAIT).min(w)).map(|x| yellow_at(x) as u32).sum();
-                return Some((sum, Row { kill: true, split, top }));
-            }
+            let portrait = (*left..left + 28).all(|x| teal.at(x, top, bottom) < 8);
+            near(*left) >= 4 && portrait && text > 30 && count(&t[left + 30..split]) * 10 >= text * 3
+        };
+        if let Some(sum) = edges.filter(mine).map(|l| (l..(l + PORTRAIT).min(w)).map(|x| yellow_at(x) as u32).sum()).max() {
+            return Some((sum, Row { kill: true, split, top }));
         }
     }
     let split = cut(&r, &t);
@@ -201,6 +203,14 @@ mod tests {
         row(&mut img, 106, 180, 330, [RED, TEAL], Some(false)); // enemy kills me
         let found = own_rows(&img, W);
         assert_eq!(found.iter().map(|r| (r.kill, r.split)).collect::<Vec<_>>(), [(true, 360), (false, 330)]);
+
+        // A teammate's kill, yellow flowers in front of the portrait's left edge and through its top, as in a real match.
+        let mut img = [90u8, 85, 80].repeat(W * HEIGHT);
+        row(&mut img, 54, 172, 366, [TEAL, RED], None);
+        for (x, h) in [(144, 7), (155, 8), (163, 14), (165, 15), (167, 13), (169, 9)] {
+            fill(&mut img, x, 60, 2, h, YELLOW);
+        }
+        assert!(own_rows(&img, W).is_empty());
 
         // A teammate's kill in front of a yellow wall.
         let mut img = YELLOW.repeat(W * HEIGHT);
