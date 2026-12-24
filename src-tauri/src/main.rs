@@ -319,8 +319,7 @@ fn split_tracks(app: Shared, path: PathBuf) -> Reply<Vec<PathBuf>> {
 
 #[tauri::command(async)]
 fn montage(app: Shared, paths: Vec<PathBuf>, tight: bool, music: Option<PathBuf>) -> Reply<PathBuf> {
-    let paths: Result<Vec<_>> = paths.iter().map(|p| library::owned(&app, p)).collect();
-    paths.and_then(|p| library::montage(&app, &p, tight, music.as_deref())).map_err(text)
+    library::montage(&app, &owned_all(&app, &paths)?, tight, music.as_deref()).map_err(text)
 }
 
 /// Takes a sound file of the player for saved clips.
@@ -360,12 +359,36 @@ fn open_releases() -> Reply<()> {
     Command::new("explorer").arg(RELEASES).spawn().map(drop).map_err(text)
 }
 
+fn owned_all(app: &App, paths: &[PathBuf]) -> Reply<Vec<PathBuf>> {
+    paths.iter().map(|p| library::owned(app, p)).collect::<anyhow::Result<_>>().map_err(text)
+}
+
+/// Goes on with a drag that began in the page as one of real files, which any program takes. Always a copy.
+#[tauri::command(async)]
+fn drag_items(app: Shared, window: tauri::WebviewWindow, paths: Vec<PathBuf>) -> Reply<()> {
+    let paths = owned_all(&app, &paths)?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let w = window.clone();
+    let start = move || {
+        #[cfg(windows)]
+        if let Err(e) = drag::start_drag(&w, drag::DragItem::Files(paths), drag::Image::Raw(include_bytes!("../icons/32x32.png").to_vec()), |_, _| {}, Default::default()) {
+            eprintln!("could not drag: {e}");
+        }
+        #[cfg(not(windows))]
+        let _ = (w, paths);
+    };
+    window.run_on_main_thread(start).map_err(text)
+}
+
 /// Puts the file itself on the clipboard, ready to paste into a chat.
 #[tauri::command(async)]
-fn copy_item(app: Shared, path: PathBuf) -> Reply<()> {
-    let path = library::owned(&app, &path).map_err(text)?;
+fn copy_items(app: Shared, paths: Vec<PathBuf>) -> Reply<()> {
+    // No file name can hold a "|".
+    let paths = owned_all(&app, &paths)?.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("|");
     let mut c = Command::new("powershell");
-    c.args(["-NoProfile", "-Command", "Set-Clipboard -LiteralPath $env:CLIP"]).env("CLIP", path);
+    c.args(["-NoProfile", "-Command", "Set-Clipboard -LiteralPath ($env:CLIPS -split '\\|')"]).env("CLIPS", paths);
     sys::hide_console(&mut c);
     c.status().map_err(text)?.success().then_some(()).ok_or_else(|| "Could not copy".into())
 }
@@ -494,7 +517,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, restore_items, export_item, copy_item, reveal, set_sound, play_sound, check_update, open_releases, devices, setup_cs2
+            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, thumbnail, filmstrip, rename_item, delete_item, restore_items, export_item, copy_items, drag_items, reveal, set_sound, play_sound, check_update, open_releases, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")

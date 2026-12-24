@@ -4,13 +4,14 @@ use crate::{App, recorder, sys};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
     path::{Path, PathBuf},
     process::Command,
-    time::UNIX_EPOCH,
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Serialize)]
@@ -51,6 +52,9 @@ fn file_for(app: &App, game: &str, kind: &str, label: &str, ext: &str) -> Result
 
 pub fn list(root: &Path) -> Vec<Item> {
     let dirs = |p: &Path| fs::read_dir(p).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).collect::<Vec<_>>();
+    // Opening thousands of files each time the window comes to the front is slow; most did not change.
+    static KNOWN: Mutex<BTreeMap<(PathBuf, u64), (Option<SystemTime>, f64)>> = Mutex::new(BTreeMap::new());
+    let mut known = KNOWN.lock().unwrap();
     let mut out = Vec::new();
     for game in dirs(root) {
         for kind in dirs(&game.path()) {
@@ -62,8 +66,16 @@ pub fn list(root: &Path) -> Vec<Item> {
                 if !(video || image) || meta.len() == 0 {
                     continue;
                 }
-                let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-                let seconds = if video { duration(&path) } else { None };
+                let changed = meta.modified().ok();
+                let modified = changed.and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+                let key = (path.clone(), meta.len());
+                let seconds = match known.get(&key) {
+                    Some((when, length)) if *when == changed => Some(*length),
+                    _ if video => duration(&path).inspect(|d| {
+                        known.insert(key, (changed, *d));
+                    }),
+                    _ => None,
+                };
                 // An mp4 without a header is still being written.
                 if video && seconds.is_none() {
                     continue;

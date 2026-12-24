@@ -281,3 +281,7 @@ dialog[open] { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) cla
 #player { container-type: inline-size; }
 @container (width < 590px) { #v-back, #v-forward, #v-time, #v-volume { display: none; } }
 .export > b { padding-top: 0; padding-bottom: 2px; }
+
+/* Without the editing tools the clip gets the space. */
+.simple :is(.v-cards, #range, #t-start, #t-end, .day button, #picked label, #picked-music, #picked-montage) { display: none; }
+.simple #stage { max-height: calc(100vh - 262px); }

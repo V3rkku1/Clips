@@ -8,6 +8,15 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.9**
+- Drag clips out of the library straight into your editor, a folder or a chat. Select several to drag them all
+- Search understands plays, maps, guns, games, days and months together: "3K Mirage yesterday". Ctrl+F jumps to it
+- Your own tags: write #funny in a title and it becomes a filter
+- Filters for new clips and for today, 7 days, 30 days. Sort by best plays or oldest
+- Copy several files at once
+- Big libraries: search answers about 15 times faster with 3000 clips, and unchanged files are not read again
+- Trim, export, montage and sound mix are now off, for more room. Settings > General > Editing tools brings them back
+
 **New in 0.8**
 - Pictures in the library show the last kill instead of the middle of the clip
 - Pointing at a clip plays it from just before the first kill

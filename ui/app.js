@@ -19,7 +19,7 @@ const icon = name => {
 };
 const setIcon = (button, name) => button.querySelector('use').setAttribute('href', '#i-' + name);
 
-let version, config, status, items = [], shown = '', page, game = '', current = null, filter = '', sort = 'time', picked = null;
+let version, config, status, items = [], shown = '', page, game = '', current = null, filter = '', sort = 'time', days = 0, picked = null;
 
 let toastTimer;
 /** undo: what the button in the message does. */
@@ -104,7 +104,9 @@ function go(p, inGame = '') {
   page = p;
   game = inGame;
   $('search').value = filter = '';
+  days = 0;
   picked = null;
+  limit = PART;
   $('view').scrollTop = 0;
   renderNav();
   p === SETTINGS ? renderSettings() : renderLibrary();
@@ -130,15 +132,16 @@ const seen = new IntersectionObserver(entries => {
   pump();
 }, { scrollMargin: '200px' });
 
+const DAY = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 function day(ms) {
-  const d = new Date(ms), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 864e5);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 864e5);
   if (days < 1) return 'Today';
   if (days === 1) return 'Yesterday';
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+  return DAY.format(ms);
 }
 
 function picture(i) {
-  const img = el('img', { alt: '' }), known = thumbs.get(i.path);
+  const img = el('img', { alt: '', draggable: false }), known = thumbs.get(i.path);
   if (known) { img.src = known; img.className = 'ready'; return img; }
   img.dataset.path = i.path;
   seen.observe(img);
@@ -182,15 +185,32 @@ function card(i) {
   if (order >= 0) b.append(el('span', { className: 'order', textContent: order + 1 }));
   else if (isFavorite(i)) b.append(icon('star'));
   preview(b, thumb, i);
-  const more = el('button', { className: 'icon more', ariaLabel: `Actions for ${label(i)}`, onclick: e => openMenu(e, i) }, icon('more'));
-  return el('div', { className: 'cell', oncontextmenu: e => openMenu(e, i) }, b, more);
+  const actions = el('button', { className: 'icon more', ariaLabel: `Actions for ${label(i)}`, onclick: e => openMenu(e, i) }, icon('more'));
+  return el('div', { className: 'cell', draggable: true, oncontextmenu: e => openMenu(e, i),
+    // Into any other program, as files. All selected ones when it is one of them.
+    ondragstart: e => { e.preventDefault(); call('drag_items', { paths: picked?.includes(i.path) ? picked : [i.path] }); },
+    onkeydown: async e => { if (e.key === 'Delete' && !picked) { await remove(i); refresh(); } } }, b, actions);
 }
 
 function visible() {
-  const words = $('search').value.toLowerCase().split(/\s+/);
-  const list = items.filter(i => page.test(i) && (!game || i.game === game) && (!filter || tag(i) === filter) && words.every(w => `${i.name} ${i.game}`.toLowerCase().includes(w)));
-  return sort === 'time' ? list : list.sort((a, b) => (b[sort] ?? 0) - (a[sort] ?? 0));
+  const words = $('search').value.toLowerCase().split(/\s+/), from = days && new Date().setHours(0, 0, 0, 0) - (days - 1) * 864e5;
+  const list = items.filter(i => page.test(i) && (!game || i.game === game) && i.time >= from && (!filter || isKind(i, filter)) && words.every(w => about(i).includes(w)));
+  return SORTS[sort][1] ? list.sort(SORTS[sort][1]) : list;
 }
+const rank = i => (RANK.indexOf(tag(i)) + 1) || 99;
+const SORTS = {
+  time: ['Newest'],
+  old: ['Oldest', (a, b) => a.time - b.time],
+  best: ['Best plays', (a, b) => rank(a) - rank(b) || b.time - a.time],
+  seconds: ['Longest', (a, b) => (b.seconds ?? 0) - (a.seconds ?? 0)],
+  size: ['Largest', (a, b) => b.size - a.size],
+};
+/** Your own tags are words like #funny in the title: they live in the file name. */
+const ownTags = i => label(i).toLowerCase().match(/#[\p{L}\d_-]+/gu) ?? [];
+const isKind = (i, kind) => kind === 'New' ? isNew(i) : kind[0] === '#' ? ownTags(i).includes(kind) : tag(i) === kind;
+/** What the search looks in: "3k mirage yesterday", "ak-47 december", "#funny". */
+const LONG = ['en', undefined].map(l => new Intl.DateTimeFormat(l, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
+const about = i => `${i.about ??= [i.name, i.game, i.kind, tag(i), ...LONG.map(f => f.format(i.time))].join(' ').toLowerCase()} ${day(i.time).toLowerCase()}`;
 
 /** Clips made since the last time the window was opened. */
 const since = +(localStorage.visit ?? Date.now()), watched = new Set();
@@ -201,36 +221,55 @@ const cardSize = px => $('view').style.setProperty('--card', `${px}px`);
 cardSize(localStorage.card ?? 240);
 
 /** Where you are, then one chip per kind of play, the sort order and picking. */
-function bar() {
+function bar(found) {
   const here = items.filter(i => page.test(i) && (!game || i.game === game));
   const tags = RANK.filter(t => here.some(i => tag(i) === t));
-  const chip = (value, text) => el('button', { className: 'chip', textContent: text, ariaPressed: String(filter === value), onclick: () => { filter = value; renderLibrary(); } });
+  const own = [...new Set(here.flatMap(ownTags))].sort(), fresh = here.some(isNew) ? ['New'] : [];
+  const chip = (value, text = value) => el('button', { className: 'chip', textContent: text, ariaPressed: String(filter === value), onclick: () => { filter = value; show(); } });
+  const choice = (name, options, now, change) => el('select', { ariaLabel: name, onchange: e => { change(e.target.value); show(); } }, ...options.map(([value, text]) => el('option', { value, textContent: text, selected: now === value })));
   return el('div', { className: 'bar' },
-    el('div', { className: 'head' }, el('h1', {}, game || page.name, el('small', { textContent: `${game && page.id !== 'all' ? page.name + ', ' : ''}${here.length} ${here.length === 1 ? 'file' : 'files'}, ${bytes(here.reduce((a, i) => a + i.size, 0))}` })),
+    el('div', { className: 'head' }, el('h1', {}, game || page.name, el('small', { textContent: `${game && page.id !== 'all' ? page.name + ', ' : ''}${found.length < here.length ? `${found.length} of ` : ''}${here.length} ${here.length === 1 ? 'file' : 'files'}, ${bytes(found.reduce((a, i) => a + i.size, 0))}` })),
       el('span', { className: 'gap' }),
       el('input', { type: 'range', className: 'size', min: 170, max: 420, value: localStorage.card ?? 240, title: 'Picture size', ariaLabel: 'Picture size', style: `--at:${((localStorage.card ?? 240) - 170) / 2.5}%`, oninput: e => { cardSize(localStorage.card = e.target.value); paint(e.target); } }),
       page.id === 'all' || page.id === 'fav' ? el('button', { className: 'soft', textContent: 'Select', ariaPressed: String(!!picked), onclick: () => { picked = picked ? null : []; renderLibrary(); renderPicked(); } }) : '',
-      el('button', { className: 'soft', textContent: 'Open folder', onclick: () => call('reveal', { path: null }) }),
-      el('select', { ariaLabel: 'Sort by', onchange: e => { sort = e.target.value; renderLibrary(); } },
-        ...[['time', 'Newest'], ['seconds', 'Longest'], ['size', 'Largest']].map(([value, text]) => el('option', { value, textContent: text, selected: sort === value })))),
-    tags.length ? el('div', { className: 'tools' }, chip('', 'All plays'), ...tags.map(t => chip(t, t))) : '');
+      choice('Time', [[0, 'Any time'], [1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days']], days, v => { days = +v; }),
+      choice('Sort by', Object.entries(SORTS).map(([value, [text]]) => [value, text]), sort, v => { sort = v; })),
+    tags.length + own.length + fresh.length ? el('div', { className: 'tools' }, chip('', 'All'), ...[...fresh, ...tags, ...own].map(t => chip(t))) : '');
+}
+
+/** Only this many cards exist at first, more follow while scrolling: thousands at once make typing in the search slow. */
+const PART = 120;
+let limit = PART;
+const more = new IntersectionObserver(e => { if (e.some(x => x.isIntersecting)) { limit *= 2; renderLibrary(); } }, { scrollMargin: '1000px' });
+function show() {
+  limit = PART;
+  $('view').scrollTop = 0;
+  renderLibrary();
 }
 
 function renderLibrary() {
   seen.disconnect();
+  more.disconnect();
   const list = visible();
   if (!list.length) {
-    const searching = $('search').value;
+    const searching = $('search').value || filter || days;
     const box = el('div', { className: 'empty' }, el('b', { textContent: searching ? 'No results' : 'Nothing on tape yet' }));
-    if (searching) box.append(el('p', { textContent: `Nothing matches “${searching}”.` }));
+    if (searching) box.append(el('p', { textContent: `Nothing in ${game || page.name} matches.` }), el('button', { className: 'soft', textContent: 'Show everything', onclick: () => go(PAGES[0]) }));
     else box.append(el('p', { textContent: 'Start a game. Clips always holds the last moments, ready to save.' }),
       el('div', { className: 'start' }, ...[['library', 'clip', `Save the last ${span(config.seconds)}`], ['camera', 'screenshot', 'Take a screenshot'], ['record', 'record', 'Record a whole match'], ['flag', 'bookmark', 'Bookmark a moment']].map(([i, key, text]) =>
         el('div', {}, icon(i), el('span', { textContent: text }), el('kbd', { textContent: keyName(config.hotkeys[key]) })))));
-    return $('view').replaceChildren(...(items.length ? [bar()] : []), box);
+    return $('view').replaceChildren(...(items.length ? [bar(list)] : []), box);
   }
-  const groups = Map.groupBy(list, i => sort === 'time' ? day(i.time) : '');
-  $('view').replaceChildren(bar(), ...[...groups].flatMap(([d, l]) =>
-    [...(d ? [dayBar(d, l)] : []), el('div', { className: 'grid' }, ...l.map(i => card(i)))]));
+  const groups = Map.groupBy(list, i => ['time', 'old'].includes(sort) ? day(i.time) : ''), out = [bar(list)];
+  let left = limit;
+  for (const [d, l] of groups) {
+    if (left <= 0) break;
+    out.push(...(d ? [dayBar(d, l)] : []), el('div', { className: 'grid' }, ...l.slice(0, left).map(card)));
+    left -= l.length;
+  }
+  const end = el('div');
+  $('view').replaceChildren(...out, end);
+  if (list.length > limit) more.observe(end);
 }
 
 // ---------- Picking several clips ----------
@@ -263,12 +302,13 @@ $('picked-music').onclick = async () => {
 function renderPicked() {
   $('picked-music').textContent = music ? `Remove ${music.split(/[\\/]/).pop()}` : 'Add music…';
   $('picked').hidden = !picked;
-  $('picked-count').textContent = picked?.length ? `${picked.length} selected` : 'Click clips in the order you want them';
+  $('picked-count').textContent = picked?.length ? `${picked.length} selected` : localStorage.edit ? 'Click clips in the order you want them' : 'Click the clips you want';
   $('picked-montage').disabled = !(picked?.length > 1);
-  $('picked-delete').disabled = !picked?.length;
+  $('picked-delete').disabled = $('picked-copy').disabled = !picked?.length;
 }
 const unpick = () => { picked = null; renderLibrary(); renderPicked(); };
 $('picked-cancel').onclick = unpick;
+$('picked-copy').onclick = () => copyAll(picked);
 $('picked-delete').onclick = async () => {
   const paths = picked;
   try { for (const path of paths) await call('delete_item', { path }); deleted(paths); } finally { unpick(); refresh(); }
@@ -289,7 +329,7 @@ $('picked-montage').onclick = async e => {
 $('search').oninput = () => {
   if ($('viewer').open) $('viewer').close();
   if (page === SETTINGS) { const text = $('search').value; go(PAGES[0]); $('search').value = text; }
-  renderLibrary();
+  show();
 };
 
 // ---------- Things to do with a clip ----------
@@ -300,7 +340,9 @@ async function favorite(i) {
   if (!$('viewer').open) refresh();
 }
 const reveal = i => call('reveal', { path: i.path });
-const copy = async i => { await call('copy_item', { path: i.path }); toast('Copied. Paste it in any chat.'); };
+const copyAll = async paths => { await call('copy_items', { paths }); toast(`${paths.length > 1 ? `${paths.length} files copied` : 'Copied'}. Paste in a folder, a chat or your editor.`); };
+const copy = i => copyAll([i.path]);
+const name = i => { openViewer(i); $('v-name').focus(); $('v-name').setSelectionRange(999, 999); };
 const remove = async i => { await call('delete_item', { path: i.path }); deleted([i.path]); };
 const deleted = paths => toast(paths.length > 1 ? `${paths.length} moved to the Recycle Bin` : 'Moved to the Recycle Bin', async () => { await call('restore_items', { paths }); refresh(); });
 
@@ -311,6 +353,7 @@ function openMenu(e, i) {
   $('menu').replaceChildren(
     ...(isImage(i) ? [] : [entry('check', picked?.includes(i.path) ? 'Unselect' : 'Select', pick)]),
     entry('star', isFavorite(i) ? 'Remove favorite' : 'Favorite', favorite),
+    entry('text', 'Rename or #tag', name),
     entry('copy', 'Copy file', copy),
     entry('folder', 'Show in folder', reveal),
     entry('trash', 'Delete', async x => { await remove(x); refresh(); }));
@@ -600,6 +643,7 @@ $('v-export').onclick = async () => {
 };
 $('viewer').onclose = () => { release(); $('stage').replaceChildren(); refresh(); };
 document.onkeydown = e => {
+  if (e.key === 'f' && e.ctrlKey || e.key === '/' && !e.target.matches('input, textarea')) { e.preventDefault(); $('search').select(); return; }
   if (!$('viewer').open || e.target.matches('#v-name, #v-text, #search, select')) return;
   if (e.key === 'Escape') return document.fullscreenElement ? document.exitFullscreen() : $('viewer').close();
   const seek = { ArrowLeft: -5, ArrowRight: 5 }[e.key], frame = { ',': -1, '.': 1 }[e.key], way = { PageUp: -1, PageDown: 1 }[e.key];
@@ -693,8 +737,10 @@ const ACCENTS = { Amber: '#ffb81c', Red: '#ff6b5e', Pink: '#ff7ab6', Violet: '#a
 const accent = () => localStorage.accent ?? ACCENTS.Amber;
 const paintAccent = () => document.documentElement.style.setProperty('--tape', accent());
 paintAccent();
+const paintTools = () => document.body.classList.toggle('simple', !localStorage.edit);
+paintTools();
 
-const TABS = { Capture: ['Clips', 'Picture'], Hotkeys: ['Hotkeys', 'While watching a clip'], Sound: ['Sound'], 'Auto clips': ['Auto clips'], Games: ['Games'], General: ['General'] };
+const TABS = { Capture: ['Clips', 'Picture'], Hotkeys: ['Hotkeys', 'In the app'], Sound: ['Sound'], 'Auto clips': ['Auto clips'], Games: ['Games'], General: ['General'] };
 let tab = 'Capture';
 
 async function renderSettings() {
@@ -750,8 +796,8 @@ async function renderSettings() {
     title('Hotkeys'),
     group(hotkey('clip', 'Save clip'), hotkey('long', 'Save long clip'), hotkey('screenshot', 'Screenshot'), hotkey('record', 'Start or stop recording'), hotkey('bookmark', 'Bookmark a moment')),
     el('p', { className: 'note', textContent: 'Click a key, then press the new one, alone or with Ctrl, Alt or Shift. Backspace removes it, Esc cancels.' }),
-    title('While watching a clip'),
-    group(...[['Play or pause', 'Space'], ['5 seconds back or forward', '← →'], ['One frame back or forward', ', .'], ['Next kill or bookmark', 'N'], ['Full screen', 'F'], ['Zoom', '+ − 0'], ['Mute', 'M'], ['Newer or older clip', 'PgUp PgDn'], ['Delete', 'Del']]
+    title('In the app'),
+    group(...[['Search', 'Ctrl F'], ['Play or pause', 'Space'], ['5 seconds back or forward', '← →'], ['One frame back or forward', ', .'], ['Next kill or bookmark', 'N'], ['Full screen', 'F'], ['Zoom', '+ − 0'], ['Mute', 'M'], ['Newer or older clip', 'PgUp PgDn'], ['Delete', 'Del']]
       .map(([text, keys]) => row(text, el('span', { className: 'keys' }, ...keys.split(' ').map(k => el('kbd', { textContent: k }))), null))),
 
     title('Games'), games,
@@ -760,6 +806,7 @@ async function renderSettings() {
     group(
       row('Color', el('div', { className: 'colors', role: 'radiogroup', ariaLabel: 'Color' }, ...Object.entries(ACCENTS).map(([name, value]) =>
         el('input', { type: 'radio', name: 'accent', title: name, ariaLabel: name, checked: accent() === value, style: `--c:${value}`, onchange: () => { localStorage.accent = value; paintAccent(); } })))),
+      row('Editing tools', toggle('Editing tools', !!localStorage.edit, v => { localStorage.edit = v ? 1 : ''; paintTools(); }), 'Trim, export, montage and sound mix in the app'),
       row('Folder', el('button', { className: 'soft', textContent: 'Change…', onclick: async () => {
         const folder = await tauriDialog.open({ directory: true, defaultPath: config.folder });
         if (folder) { await save({ folder }); await refresh(); renderSettings(); }

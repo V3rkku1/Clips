@@ -49,6 +49,19 @@ New-Item -ItemType Directory -Force (Split-Path $cs2), (Split-Path $val) | Out-N
 Add-Type -TypeDefinition $source -OutputAssembly $cs2 -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing
 Copy-Item $cs2 $val
 
+# Stands in for an editor: takes dropped files and writes down which.
+$target = "$root\droptarget.exe"
+Add-Type -OutputAssembly $target -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System; using System.Drawing; using System.IO; using System.Windows.Forms;
+class Target : Form {
+  [STAThread] static void Main(string[] a) {
+    var f = new Target { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Location = new Point(0, 0), Size = new Size(160, 160), TopMost = true, AllowDrop = true, BackColor = Color.Purple };
+    f.DragEnter += (s, e) => e.Effect = DragDropEffects.Copy;
+    f.DragDrop += (s, e) => File.WriteAllLines(a[0], (string[])e.Data.GetData(DataFormats.FileDrop));
+    Application.Run(f);
+  }
+}
+'@
 $config = "$env:APPDATA\com.v3rkku1.clips"
 New-Item -ItemType Directory -Force $config | Out-Null
 $json = @{ folder = $lib; seconds = 5; fps = 30; height = 720; before = 5; after = 3; sound = $false } | ConvertTo-Json
@@ -77,7 +90,10 @@ function Send-Kills($n, $mode = 'competitive') {
 Add-Type -Name Keys -Namespace Win -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(IntPtr c, string title);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);'
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, IntPtr e);
+public struct Box { public int Left, Top, Right, Bottom; }
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Box r);'
 
 $app = Start-Process $Exe -ArgumentList '--hidden' -PassThru -RedirectStandardError "$out\app.log"
 $games = @()
@@ -140,6 +156,25 @@ try {
     }
   }
   Save-Screen window
+
+  "--- Drag a clip into another program"
+  $dropped = "$out\dropped.txt"
+  $games += Start-Process $target -ArgumentList "`"$dropped`"" -PassThru
+  Start-Sleep 2
+  $r = New-Object Win.Keys+Box
+  [Win.Keys]::GetWindowRect($w, [ref]$r) | Out-Null
+  $x = $r.Left + 224 + 24 + 100; $y = $r.Top + 270 # the first card
+  $moveTo = { param($x, $y) [Windows.Forms.Cursor]::Position = New-Object Drawing.Point $x, $y; [Win.Keys]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+  & $moveTo $x $y
+  [Win.Keys]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200
+  1..20 | ForEach-Object { & $moveTo ([int]($x + (80 - $x) * $_ / 20)) ([int]($y + (80 - $y) * $_ / 20)) }
+  Start-Sleep -Milliseconds 800; & $moveTo 82 82
+  Save-Screen drag
+  [Win.Keys]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep 2
+  if (-not (Test-Path $dropped)) { throw 'Nothing arrived in the other program' }
+  $files = @(Get-Content $dropped)
+  "Dropped: $files" | Out-Host
+  if ($files.Count -ne 1 -or -not (Test-Path $files[0]) -or $files[0] -notlike '*Double Kill*.mp4') { throw 'The wrong file was dropped' }
   if ($app.HasExited) { throw 'The app closed' }
 
   Start-Sleep 1
