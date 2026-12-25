@@ -356,7 +356,7 @@ function sessionCard(s) {
   const cards = best ? [best, ...others.slice(0, room)].map(i => card(i, s.clips)) : [];
   if (left > 0) cards.at(-1).querySelector('.thumb').append(el('span', { className: 'rest', textContent: `+${left + 1}` }));
   return el('section', { className: `session n${cards.length || (s.matches.length > 1 ? '' : 0)}` },
-    el('div', { className: 'who' }, gameIcon(s.game), el('h2', {}, s.game, el('small', { textContent: [when(s), s.clips.length && many(s.clips.length, 'clip')].filter(Boolean).join(' · ') })),
+    el('div', { className: 'who' }, gameIcon(s.game), el('h2', {}, s.game, el('small', { textContent: [when(s), videos.length && many(videos.length, 'clip'), videos.length < s.clips.length && many(s.clips.length - videos.length, 'picture')].filter(Boolean).join(' · ') })),
       videos.length > 1 ? el('button', { className: 'soft', onclick: () => { openViewer(videos[0], videos); running = true; } }, icon('play'), 'Play all') : null),
     s.matches.length ? el('div', { className: 'results' }, ...s.matches.map(result)) : null,
     cards.length ? el('div', { className: 'strip' }, ...cards) : null);
