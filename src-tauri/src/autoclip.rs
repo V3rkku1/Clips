@@ -3,7 +3,9 @@
 use crate::{
     App,
     killfeed::{self, Row},
-    library, recorder, sys,
+    library,
+    matches::{self, Recap},
+    recorder, sys,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -194,16 +196,21 @@ fn cs2_listen(app: &App, tx: mpsc::Sender<Event>) -> Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", PORT)).with_context(|| format!("port {PORT} is taken"))?;
     let mut last = None;
     let mut kills = Kills::default();
+    let mut end = Cs2End::default();
     for stream in listener.incoming().flatten() {
         let Ok(state) = read_post(stream) else { continue };
         let events = cs2_events(&mut last, &state);
-        *app.map.lock().unwrap() = state["map"]["name"].as_str().map(map_name);
+        *app.map.lock().unwrap() = (CS2, state["map"]["name"].as_str().map(map_name));
+        let normal = app.cfg.read().unwrap().arcade || !cs2_arcade(&state["map"]);
+        if let Some(recap) = end.see(&state).filter(|_| normal) {
+            matches::add(app, recap);
+        }
         let now = Instant::now();
         let events: Vec<_> = events.into_iter().filter_map(|id| kills.named(id, now)).collect();
         events.iter().for_each(|e| app.mark(e.0, now));
         let weapon = last.as_ref().and_then(|s| s.weapon.clone());
         let cfg = app.cfg.read().unwrap();
-        if cfg.enabled && cfg.cs2_on && (cfg.arcade || !cs2_arcade(&state["map"])) {
+        if cfg.enabled && cfg.cs2_on && normal {
             for (id, first) in events {
                 if cfg.cs2.contains(id) {
                     tx.send(Event { id, weapon: weapon.clone(), first })?;
@@ -243,6 +250,36 @@ fn cs2_arcade(map: &Value) -> bool {
         || ["deathmatch", "gungameprogressive", "gungametrbomb", "skirmish", "survival", "training", "cooperative", "coopmission"]
             .iter()
             .any(|m| map["mode"] == *m)
+}
+
+const CS2: &str = "Counter-Strike 2";
+
+/// Waits for the end of a match.
+#[derive(Default)]
+struct Cs2End {
+    /// Your kills, deaths and assists, and if you are CT. While dead, CS2 tells those of whoever you watch.
+    mine: Option<([u64; 3], bool)>,
+    told: bool,
+}
+
+impl Cs2End {
+    fn see(&mut self, v: &Value) -> Option<Recap> {
+        let (me, map) = (&v["player"], &v["map"]);
+        if map["phase"].is_null() {
+            *self = Default::default(); // the menu
+        }
+        if !me["steamid"].is_null() && me["steamid"] == v["provider"]["steamid"] && me["match_stats"].is_object() {
+            self.mine = Some((["kills", "deaths", "assists"].map(|k| me["match_stats"][k].as_u64().unwrap_or(0)), me["team"] == "CT"));
+        }
+        let over = map["phase"] == "gameover";
+        if std::mem::replace(&mut self.told, over) || !over {
+            return None;
+        }
+        let (kda, ct) = self.mine?;
+        let score = |t: &str| map[t]["score"].as_u64().unwrap_or(0);
+        let (ours, theirs) = if ct { ("team_ct", "team_t") } else { ("team_t", "team_ct") };
+        Some(Recap::rounds(CS2, map["name"].as_str().map(map_name), (score(ours), score(theirs)), Some(kda)))
+    }
 }
 
 #[derive(Clone, Default)]
@@ -367,13 +404,15 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
 
 // ---------- VALORANT ----------
 
+const VALORANT: &str = "VALORANT";
+
 pub fn valorant_on(app: &App) -> bool {
     let cfg = app.cfg.read().unwrap();
-    let playing = app.game.lock().unwrap().as_ref().is_some_and(|g| g.name == "VALORANT");
+    let playing = app.game.lock().unwrap().as_ref().is_some_and(|g| g.name == VALORANT);
     cfg.enabled && cfg.valorant_on && playing
 }
 
-fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
+fn valorant_watch(app: &Arc<App>, tx: &mpsc::Sender<Event>) -> Result<()> {
     let game = app.game.lock().unwrap().clone();
     let mut feed = Feed::default();
     let mut round = Round::default();
@@ -381,11 +420,17 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     let scores = Arc::new(Mutex::new(Scores::default()));
     // Ends with this function, which drops `_stop`.
     let (_stop, stopped) = mpsc::channel::<()>();
-    let seen = scores.clone();
+    let (seen, shared) = (scores.clone(), app.clone());
     thread::spawn(move || {
+        let mut playing = None;
         while stopped.recv_timeout(Duration::from_secs(10)) == Err(mpsc::RecvTimeoutError::Timeout) {
-            let score = valorant_match().ok().and_then(|m| m.score);
-            seen.lock().unwrap().see(score, Instant::now());
+            let now = valorant_match().ok();
+            seen.lock().unwrap().see(now.as_ref().and_then(|m| m.score), Instant::now());
+            let Some(now) = now else { continue };
+            *shared.map.lock().unwrap() = (VALORANT, now.map.clone().filter(|_| !now.menus));
+            if let Some(recap) = valorant_end(&mut playing, now, shared.cfg.read().unwrap().arcade) {
+                matches::add(&shared, recap);
+            }
         }
     });
     while valorant_on(app) {
@@ -403,6 +448,9 @@ fn valorant_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
             let cfg = app.cfg.read().unwrap().clone();
             if live.menus {
                 continue;
+            }
+            if live.map.is_some() {
+                *app.map.lock().unwrap() = (VALORANT, live.map);
             }
             let changed = scores.lock().unwrap().see(live.score, Instant::now());
             let events: Vec<_> = round.event(kill, changed, at).into_iter().filter_map(|id| kills.named(id, at)).collect();
@@ -434,11 +482,13 @@ fn riot_get(port: u16, path: &str, password: Option<&str>) -> Result<Value> {
 
 // ---------- League of Legends ----------
 
+const LOL: &str = "League of Legends";
+
 /// Follows a match through Riot's official Live Client Data API.
 fn lol_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     let active = || {
         let cfg = app.cfg.read().unwrap();
-        cfg.enabled && cfg.lol_on && app.game.lock().unwrap().as_ref().is_some_and(|g| g.name == "League of Legends")
+        cfg.enabled && cfg.lol_on && app.game.lock().unwrap().as_ref().is_some_and(|g| g.name == LOL)
     };
     if !active() {
         return Ok(());
@@ -449,7 +499,11 @@ fn lol_watch(app: &App, tx: &mpsc::Sender<Event>) -> Result<()> {
     let mut last = None;
     let mut kills = Kills::default();
     while active() {
-        let events = lol_events(&mut last, &me, &get("eventdata")?);
+        let (state, before) = (get("eventdata")?, last);
+        let events = lol_events(&mut last, &me, &state);
+        if let Some(recap) = lol_end(before, &me, &state).filter(|_| !arcade || app.cfg.read().unwrap().arcade) {
+            matches::add(app, recap);
+        }
         let (now, cfg) = (Instant::now(), app.cfg.read().unwrap().clone());
         for (id, first) in events.into_iter().filter_map(|id| kills.named(id, now)) {
             app.mark(id, now);
@@ -466,11 +520,28 @@ fn lol_arcade(mode: &str) -> bool {
     !["", "CLASSIC", "ARAM", "SWIFTPLAY"].contains(&mode)
 }
 
+/// "Name#TAG" in one place, "Name" in another
+fn lol_same(me: &str, v: &Value) -> bool {
+    let short = |s: &str| s.split('#').next().unwrap_or("").to_lowercase();
+    v.as_str().is_some_and(|s| short(s) == short(me))
+}
+
+/// `last`: as below, from before this answer.
+fn lol_end(last: Option<u64>, me: &str, v: &Value) -> Option<Recap> {
+    let all = v["Events"].as_array()?;
+    let end = all.iter().find(|e| e["EventName"] == "GameEnd" && e["EventID"].as_u64() > last && last.is_some())?;
+    let count = |test: &dyn Fn(&Value) -> bool| all.iter().filter(|e| e["EventName"] == "ChampionKill" && test(e)).count() as u64;
+    let kda = [
+        count(&|e| lol_same(me, &e["KillerName"])),
+        count(&|e| lol_same(me, &e["VictimName"])),
+        count(&|e| e["Assisters"].as_array().is_some_and(|a| a.iter().any(|n| lol_same(me, n)))),
+    ];
+    Some(Recap { game: LOL.into(), won: Some(end["Result"] == "Win"), kda: Some(kda), ..Default::default() })
+}
+
 /// `last` is the newest event already handled; None makes everything so far old news.
 fn lol_events(last: &mut Option<u64>, me: &str, v: &Value) -> Vec<&'static str> {
-    // "Name#TAG" in one place, "Name" in another
-    let short = |s: &str| s.split('#').next().unwrap_or("").to_lowercase();
-    let is_me = |v: &Value| v.as_str().is_some_and(|s| short(s) == short(me));
+    let is_me = |v: &Value| lol_same(me, v);
     let empty = vec![];
     let all = v["Events"].as_array().unwrap_or(&empty);
     let newest = all.iter().filter_map(|e| e["EventID"].as_u64()).max();
@@ -502,6 +573,37 @@ struct Match {
     menus: bool,
     /// Rounds won by each team, so it changes exactly once a round.
     score: Option<(u64, u64)>,
+    map: Option<String>,
+}
+
+/// Back in the menus after a match: how it went. `playing` is the match, as last seen.
+fn valorant_end(playing: &mut Option<Match>, now: Match, arcade: bool) -> Option<Recap> {
+    if !now.menus {
+        *playing = Some(now);
+        return None;
+    }
+    let m = playing.take().filter(|m| arcade || !m.arcade)?;
+    m.score.filter(|s| *s != (0, 0)).map(|s| Recap::rounds(VALORANT, m.map, s, None))
+}
+
+/// "/Game/Maps/Juliett/Juliett" is Sunset. New maps are left out until they are added here.
+fn valorant_map(path: &str) -> Option<String> {
+    const MAPS: [(&str, &str); 12] = [
+        ("Ascent", "Ascent"),
+        ("Bonsai", "Split"),
+        ("Canyon", "Fracture"),
+        ("Duality", "Bind"),
+        ("Foxtrot", "Breeze"),
+        ("Infinity", "Abyss"),
+        ("Jam", "Lotus"),
+        ("Juliett", "Sunset"),
+        ("Pitt", "Pearl"),
+        ("Port", "Icebox"),
+        ("Rook", "Corrode"),
+        ("Triad", "Haven"),
+    ];
+    let id = path.rsplit('/').next()?;
+    MAPS.iter().find(|m| m.0 == id).map(|m| m.1.into())
 }
 
 /// From the Riot Client's local interface (on this PC, read only).
@@ -537,6 +639,7 @@ fn match_of(presences: &Value, me: &str) -> Option<Match> {
         arcade: valorant_arcade(text("queueId")) || text("provisioningFlow") == "ShootingRange",
         menus: text("sessionLoopState") == "MENUS",
         score: score("partyOwnerMatchScoreAllyTeam").zip(score("partyOwnerMatchScoreEnemyTeam")),
+        map: valorant_map(text("matchMap")),
     })
 }
 
@@ -784,6 +887,10 @@ mod tests {
         all.extend([multi(5, 5), kill(6, "Ahri", "Me"), json!({"EventID": 7, "EventName": "GameEnd", "Result": "Win"})]);
         assert_eq!(poll(&all), ["penta", "death", "win"]);
         assert!(lol_arcade("URF") && !lol_arcade("CLASSIC"));
+        all.push(json!({"EventID": 1, "EventName": "ChampionKill", "KillerName": "Jinx", "VictimName": "Ahri", "Assisters": ["Lux", "Me"]}));
+        let v = json!({"Events": all});
+        assert_eq!(lol_end(Some(6), "me#EUW", &v), Some(Recap { game: LOL.into(), won: Some(true), kda: Some([2, 1, 1]), ..Default::default() }));
+        assert_eq!((lol_end(None, "me#EUW", &v), lol_end(Some(7), "me#EUW", &v)), (None, None), "old news");
     }
 
     #[test]
@@ -806,10 +913,46 @@ mod tests {
         assert_eq!(match_of(&p, "me").unwrap(), Match { arcade: true, ..Default::default() });
         assert_eq!(match_of(&p, "friend").unwrap(), Match::default());
         assert_eq!(match_of(&p, "nobody"), None);
-        // {"matchPresenceData":{"sessionLoopState":"INGAME","queueId":"competitive"},"partyPresenceData":{"partyOwnerMatchScoreAllyTeam":4,"partyOwnerMatchScoreEnemyTeam":7}}
-        let private = "eyJtYXRjaFByZXNlbmNlRGF0YSI6eyJzZXNzaW9uTG9vcFN0YXRlIjoiSU5HQU1FIiwicXVldWVJZCI6ImNvbXBldGl0aXZlIn0sInBhcnR5UHJlc2VuY2VEYXRhIjp7InBhcnR5T3duZXJNYXRjaFNjb3JlQWxseVRlYW0iOjQsInBhcnR5T3duZXJNYXRjaFNjb3JlRW5lbXlUZWFtIjo3fX0=";
+        // {"matchPresenceData":{"sessionLoopState":"INGAME","queueId":"competitive","matchMap":"/Game/Maps/Triad/Triad"},"partyPresenceData":{"partyOwnerMatchScoreAllyTeam":4,"partyOwnerMatchScoreEnemyTeam":7}}
+        let private = "eyJtYXRjaFByZXNlbmNlRGF0YSI6eyJzZXNzaW9uTG9vcFN0YXRlIjoiSU5HQU1FIiwicXVldWVJZCI6ImNvbXBldGl0aXZlIiwibWF0Y2hNYXAiOiIvR2FtZS9NYXBzL1RyaWFkL1RyaWFkIn0sInBhcnR5UHJlc2VuY2VEYXRhIjp7InBhcnR5T3duZXJNYXRjaFNjb3JlQWxseVRlYW0iOjQsInBhcnR5T3duZXJNYXRjaFNjb3JlRW5lbXlUZWFtIjo3fX0=";
         let p = json!({"presences": [{"puuid": "me", "product": "valorant", "private": private}]});
-        assert_eq!(match_of(&p, "me").unwrap(), Match { score: Some((4, 7)), ..Default::default() });
+        assert_eq!(match_of(&p, "me").unwrap(), Match { score: Some((4, 7)), map: Some("Haven".into()), ..Default::default() });
+    }
+
+    #[test]
+    fn cs2_end_of_match() {
+        let see = |e: &mut Cs2End, who: &str, kills: u64, phase: &str| {
+            e.see(&json!({
+                "provider": {"steamid": "1"},
+                "map": {"name": "de_mirage", "phase": phase, "team_ct": {"score": 9}, "team_t": {"score": 13}},
+                "player": {"steamid": who, "team": if who == "1" { "T" } else { "CT" }, "match_stats": {"kills": kills, "deaths": 14, "assists": 5}}
+            }))
+        };
+        let mut e = Cs2End::default();
+        assert_eq!(see(&mut e, "1", 21, "live"), None);
+        // Dead in the last round: the numbers are those of the player being watched.
+        let r = see(&mut e, "2", 3, "gameover").unwrap();
+        assert_eq!(r, Recap::rounds(CS2, Some("Mirage".into()), (13, 9), Some([21, 14, 5])));
+        assert_eq!(r.won, Some(true));
+        assert_eq!(see(&mut e, "1", 21, "gameover"), None, "once");
+        assert_eq!(see(&mut e, "1", 0, "warmup"), None);
+        assert!(see(&mut e, "1", 1, "gameover").is_some(), "the next match");
+        assert_eq!(e.see(&json!({})), None);
+        assert_eq!(see(&mut e, "2", 9, "gameover"), None, "nothing known about you");
+    }
+
+    #[test]
+    fn valorant_end_of_match() {
+        let m = |menus, arcade, score| Match { menus, arcade, score, map: valorant_map("/Game/Maps/Juliett/Juliett") };
+        let mut playing = None;
+        assert_eq!(valorant_end(&mut playing, m(true, false, Some((13, 9))), false), None, "an old score in the menus");
+        assert_eq!(valorant_end(&mut playing, m(false, false, Some((12, 9))), false), None);
+        assert_eq!(valorant_end(&mut playing, m(false, false, Some((13, 9))), false), None);
+        assert_eq!(valorant_end(&mut playing, m(true, false, None), false), Some(Recap::rounds(VALORANT, Some("Sunset".into()), (13, 9), None)));
+        assert_eq!(valorant_end(&mut playing, m(true, false, None), false), None, "once");
+        assert_eq!(valorant_end(&mut playing, m(false, true, Some((40, 38))), false), None);
+        assert_eq!(valorant_end(&mut playing, m(true, false, None), false), None, "deathmatch");
+        assert_eq!(valorant_map("/Game/Maps/New/New"), None);
     }
 
     #[test]

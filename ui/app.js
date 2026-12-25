@@ -19,7 +19,7 @@ const icon = name => {
 };
 const setIcon = (button, name) => button.querySelector('use').setAttribute('href', '#i-' + name);
 
-let version, config, status, items = [], shown = '', page, game = '', current = null, filter = '', sort = 'time', days = 0, picked = null;
+let version, config, status, items = [], shown = '', icons = {}, matches = [], page, game = '', current = null, filter = '', sort = 'time', days = 0, picked = null;
 
 let toastTimer;
 /** act: what the button in the message does. */
@@ -57,6 +57,7 @@ function ago(ms) {
 // ---------- Library ----------
 
 const isImage = i => i.seconds == null;
+const HOME = { id: 'home', icon: 'home', name: 'Home' };
 const PAGES = [
   { id: 'all', icon: 'library', name: 'Clips', test: i => !isImage(i) },
   { id: 'fav', icon: 'star', name: 'Favorites', test: i => isFavorite(i) },
@@ -65,25 +66,43 @@ const PAGES = [
   { id: 'rec', icon: 'record', name: 'Recordings', test: i => i.kind === 'Recordings' },
 ];
 const SETTINGS = { id: 'settings', name: 'Settings' }, STATS = { id: 'stats', icon: 'stats', name: 'Stats' };
-/** Settings and stats are no lists: what looks for clips from there looks in all of them. */
+/** Albums are words like #funny in the title, so they stay with the file wherever it goes. */
+const albumName = tag => tag.slice(1).replaceAll('-', ' ');
+const albums = new Map(); // one page object each, so that it stays the open page
+const albumPages = () => [...new Set(items.flatMap(ownTags))].sort().map(t => {
+  if (!albums.has(t)) albums.set(t, { id: t, icon: 'album', name: albumName(t), test: i => ownTags(i).includes(t) });
+  return albums.get(t);
+});
+/** Home, settings and stats are no lists: what looks for clips from there looks in all of them. */
 const inPage = i => (page.test ?? PAGES[0].test)(i);
-page = PAGES[0];
+page = HOME;
 
 async function refresh() {
-  const list = await call('list_items');
+  const [list, known, free] = await Promise.all([call('list_items'), invoke('games').catch(() => null), invoke('disk_free').catch(() => null)]);
   // Coming back to the window usually changes nothing: keep the page as it is.
-  const same = JSON.stringify([list, config.favorites]);
+  const same = JSON.stringify([list, config.favorites, known]);
   if (same === shown) return;
   shown = same;
   items = list;
+  ({ icons, matches } = known ?? { icons, matches });
   if (picked) picked = picked.filter(p => items.some(i => i.path === p));
   renderNav();
   if (page !== SETTINGS) draw();
-  const free = await invoke('disk_free').catch(() => null);
-  $('disk').textContent = free == null ? '' : `${bytes(items.reduce((a, i) => a + i.size, 0))} used, ${bytes(free)} free`;
+  if (status) renderStatus(); // the icon
+  const used = items.reduce((a, i) => a + i.size, 0), room = config.maxGb ? config.maxGb * 1e9 : used + free;
+  $('disk').textContent = free == null ? '' : config.maxGb ? `${bytes(used)} of ${bytes(room)} used` : `${bytes(used)} used, ${bytes(free)} free`;
+  $('disk').style.setProperty('--at', `${Math.min(used / room, 1) * 100}%`);
   $('disk').classList.toggle('low', free != null && free < 10e9);
 }
-const draw = () => page === SETTINGS ? renderSettings() : page === STATS ? renderStats() : renderLibrary();
+const draw = () => page === SETTINGS ? renderSettings() : page === STATS ? renderStats() : page === HOME ? renderHome() : renderLibrary();
+
+/** The icon out of the exe once the game has run with this version, until then a picture from a clip. */
+function gameIcon(name) {
+  const path = icons[name] ? null : items.find(i => i.game === name)?.path, src = path ? thumbs.get(path) : icons[name] && convertFileSrc(icons[name]);
+  const img = el('img', { alt: '', className: `game ${src ? 'ready' : ''}`, ...(src && { src }) });
+  if (path && !src) { img.dataset.path = path; queueMicrotask(() => { queue.push(img); pump(); }); } // once it is on the page
+  return img;
+}
 
 function renderNav() {
   const entry = (on, props, ...inner) => {
@@ -92,27 +111,26 @@ function renderNav() {
     return b;
   };
   const count = n => el('small', { textContent: n || '' });
-  $('nav').replaceChildren(...PAGES.filter(p => p.id === 'all' || p === page || items.some(p.test)).map(p =>
+  $('nav').replaceChildren(entry(page === HOME, { onclick: () => go(HOME) }, icon('home'), 'Home'), ...PAGES.filter(p => p.id === 'all' || p === page || items.some(p.test)).map(p =>
     entry(p === page, { onclick: () => go(p) }, icon(p.icon), p.name, count(items.filter(p.test).length))),
     items.length ? entry(page === STATS, { onclick: () => go(STATS) }, icon('stats'), 'Stats') : '');
-  const names = [...new Set(items.map(i => i.game))].sort();
-  $('games').replaceChildren(...(names.length ? [el('h2', { textContent: 'Games' })] : []), ...names.map(g => {
-    const of = items.filter(i => i.game === g), img = el('img', { alt: '' }), known = thumbs.get(of[0].path);
-    if (known) { img.src = known; img.className = 'ready'; } else { img.dataset.path = of[0].path; queue.push(img); }
-    return entry(g === game && page !== SETTINGS, { title: g, onclick: () => { const same = g === game && page !== SETTINGS; go(page === SETTINGS ? PAGES[0] : page, same ? '' : g); } },
-      img, el('span', { textContent: g }), count(of.filter(inPage).length));
-  }));
-  pump();
+  const names = [...new Set(items.map(i => i.game))].sort(), own = albumPages(), title = (text, l) => l.length ? [el('h2', { textContent: text })] : [];
+  $('games').replaceChildren(...title('Albums', own), ...own.map(a => entry(a === page, { title: a.name, onclick: () => go(a) }, icon(a.icon), el('span', { textContent: a.name }), count(items.filter(a.test).length))),
+    ...title('Games', names), ...names.map(g => {
+      const on = g === game && page !== SETTINGS;
+      return entry(on, { title: g, onclick: () => go(page.test || page === STATS ? page : PAGES[0], on ? '' : g) },
+        gameIcon(g), el('span', { textContent: g }), count(items.filter(i => i.game === g && inPage(i)).length));
+    }));
   page === SETTINGS ? $('settings').setAttribute('aria-current', 'page') : $('settings').removeAttribute('aria-current');
 }
 
-function go(p, inGame = '') {
+function go(p, inGame = '', keep = null) {
   if ($('viewer').open) $('viewer').close();
   page = p;
   game = inGame;
   $('search').value = filter = '';
   days = 0;
-  picked = null;
+  picked = keep;
   limit = PART;
   $('view').scrollTop = 0;
   renderNav();
@@ -138,16 +156,17 @@ function morph(path, change) {
 }
 
 // Thumbnails are made by ffmpeg on first sight, two at a time so scrolling never floods the CPU.
-const queue = [], thumbs = new Map();
+const queue = [], thumbs = new Map(), asked = new Map();
 let busy = 0;
 function pump() {
   while (busy < 2 && queue.length) {
     const img = queue.pop();
     if (!img.isConnected) continue;
     busy++;
-    invoke('thumbnail', { path: img.dataset.path })
-      .then(p => { img.onload = () => img.classList.add('ready'); img.src = convertFileSrc(p); thumbs.set(img.dataset.path, img.src); glow(); }, () => {})
-      .finally(() => { busy--; pump(); });
+    const path = img.dataset.path, job = asked.get(path) ?? invoke('thumbnail', { path }); // a session shows the same clip as icon and as card
+    asked.set(path, job);
+    job.then(p => { img.onload = () => img.classList.add('ready'); img.src = convertFileSrc(p); thumbs.set(path, img.src); glow(); }, () => {})
+      .finally(() => { asked.delete(path); busy--; pump(); });
   }
 }
 const seen = new IntersectionObserver(entries => {
@@ -200,14 +219,15 @@ function preview(button, thumb, i) {
   button.addEventListener('click', stop);
 }
 
-function card(i) {
+/** list: what the player goes through from here, if not what is on the page. */
+function card(i, list) {
   const t = tag(i), order = picked?.indexOf(i.path);
   const thumb = el('div', { className: 'thumb' }, picture(i), isImage(i) ? null : el('span', { className: 'long', textContent: time(i.seconds) }));
-  const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey ? pick(i) : morph(i.path, () => openViewer(i)) }, thumb,
+  const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey ? pick(i) : morph(i.path, () => openViewer(i, list)) }, thumb,
     t && el('span', { className: 'tag', textContent: t }),
     isNew(i) ? el('span', { className: 'new', textContent: 'New' }) : null,
-    el('span', { className: 'about' }, el('b', { textContent: label(i) }),
-      el('small', { textContent: [game ? '' : i.game, ago(i.time)].filter(Boolean).join(' · ') })));
+    el('span', { className: 'about' }, !game && page !== HOME && icons[i.game] ? gameIcon(i.game) : null, el('b', { textContent: plain(i) || label(i) }),
+      el('small', { textContent: [game || page === HOME ? '' : i.game, page === HOME ? CLOCK.format(i.time) : ago(i.time)].filter(Boolean).join(' · ') })));
   if (picked) b.setAttribute('aria-pressed', String(order >= 0));
   if (order >= 0) b.append(el('span', { className: 'order', textContent: order + 1 }));
   else if (isFavorite(i)) b.append(icon('star'));
@@ -234,9 +254,8 @@ const SORTS = {
   seconds: ['Longest', (a, b) => (b.seconds ?? 0) - (a.seconds ?? 0)],
   size: ['Largest', (a, b) => b.size - a.size],
 };
-/** Your own tags are words like #funny in the title: they live in the file name. */
 const ownTags = i => label(i).toLowerCase().match(/#[\p{L}\d_-]+/gu) ?? [];
-const isKind = (i, kind) => kind === 'New' ? isNew(i) : kind[0] === '#' ? ownTags(i).includes(kind) : tag(i) === kind;
+const isKind = (i, kind) => kind === 'New' ? isNew(i) : tag(i) === kind;
 /** What the search looks in: "3k mirage yesterday", "ak-47 december", "#funny". */
 const ISO = new Intl.DateTimeFormat('sv'), isoDay = ms => ISO.format(ms);
 const LONG = ['en', undefined].map(l => new Intl.DateTimeFormat(l, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
@@ -254,23 +273,23 @@ cardSize(localStorage.card ?? 240);
 function bar(found) {
   const here = items.filter(i => page.test(i) && (!game || i.game === game));
   const tags = RANK.filter(t => here.some(i => tag(i) === t));
-  const own = [...new Set(here.flatMap(ownTags))].sort(), fresh = here.some(isNew) ? ['New'] : [];
+  const fresh = here.some(isNew) ? ['New'] : [];
   const chip = (value, text = value) => el('button', { className: 'chip', ariaPressed: String(filter === value), onclick: () => { filter = value; show(); } }, text, value && el('small', { textContent: here.filter(i => isKind(i, value)).length }));
   const choice = (name, options, now, change) => el('select', { ariaLabel: name, onchange: e => { change(e.target.value); show(); } }, ...options.map(([value, text]) => el('option', { value, textContent: text, selected: now === value })));
   return el('div', { className: 'bar' },
     el('div', { className: 'head' }, el('h1', {}, game || page.name, el('small', { textContent: `${game && page.id !== 'all' ? page.name + ', ' : ''}${found.length < here.length ? `${found.length} of ` : ''}${here.length} ${here.length === 1 ? 'file' : 'files'}, ${bytes(found.reduce((a, i) => a + i.size, 0))}` })),
       el('span', { className: 'gap' }),
       el('input', { type: 'range', className: 'size', min: 170, max: 420, value: localStorage.card ?? 240, title: 'Picture size', ariaLabel: 'Picture size', style: `--at:${((localStorage.card ?? 240) - 170) / 2.5}%`, oninput: e => { cardSize(localStorage.card = e.target.value); paint(e.target); } }),
-      page.id === 'all' || page.id === 'fav' ? el('button', { className: 'soft', textContent: 'Select', ariaPressed: String(!!picked), onclick: () => { picked = picked ? null : []; renderLibrary(); renderPicked(); } }) : '',
+      here.some(i => !isImage(i)) ? el('button', { className: 'soft', textContent: 'Select', ariaPressed: String(!!picked), onclick: () => { picked = picked ? null : []; renderLibrary(); renderPicked(); } }) : '',
       choice('Time', [[0, 'Any time'], [1, 'Today'], [7, 'Last 7 days'], [30, 'Last 30 days']], days, v => { days = +v; }),
       choice('Sort by', Object.entries(SORTS).map(([value, [text]]) => [value, text]), sort, v => { sort = v; })),
-    tags.length + own.length + fresh.length ? el('div', { className: 'tools' }, chip('', 'All'), ...[...fresh, ...tags, ...own].map(t => chip(t))) : '');
+    tags.length + fresh.length ? el('div', { className: 'tools' }, chip('', 'All'), ...[...fresh, ...tags].map(t => chip(t))) : '');
 }
 
 /** Only this many cards exist at first, more follow while scrolling: thousands at once make typing in the search slow. */
 const PART = 120;
 let limit = PART;
-const more = new IntersectionObserver(e => { if (e.some(x => x.isIntersecting)) { limit *= 2; renderLibrary(); } }, { scrollMargin: '1000px' });
+const more = new IntersectionObserver(e => { if (e.some(x => x.isIntersecting)) { limit *= 2; draw(); } }, { scrollMargin: '1000px' });
 function show() {
   limit = PART;
   $('view').scrollTop = 0;
@@ -285,23 +304,78 @@ function renderLibrary() {
   glow();
   if (!list.length) {
     const searching = $('search').value || filter || days;
-    const box = el('div', { className: 'empty' }, el('b', { textContent: searching ? 'No results' : 'Nothing on tape yet' }));
-    if (searching) box.append(el('p', { textContent: `Nothing in ${game || page.name} matches.` }), el('button', { className: 'soft', textContent: 'Show everything', onclick: () => go(PAGES[0]) }));
-    else box.append(el('p', { textContent: 'Start a game. Clips always holds the last moments, ready to save.' }),
-      el('div', { className: 'start' }, ...[['library', 'clip', `Save the last ${span(config.seconds)}`], ['camera', 'screenshot', 'Take a screenshot'], ['record', 'record', 'Record a whole match'], ['flag', 'bookmark', 'Bookmark a moment']].map(([i, key, text]) =>
-        el('div', {}, icon(i), el('span', { textContent: text }), el('kbd', { textContent: keyName(config.hotkeys[key]) })))));
-    return $('view').replaceChildren(...(items.length ? [bar(list)] : []), box);
+    return $('view').replaceChildren(...(items.length ? [bar(list)] : []), searching ? el('div', { className: 'empty' }, el('b', { textContent: 'No results' }),
+      el('p', { textContent: `Nothing in ${game || page.name} matches.` }), el('button', { className: 'soft', textContent: 'Show everything', onclick: () => go(PAGES[0]) })) : nothing());
   }
   const groups = Map.groupBy(list, i => ['time', 'old'].includes(sort) ? day(i.time) : ''), out = [bar(list)];
   let left = limit;
   for (const [d, l] of groups) {
     if (left <= 0) break;
-    out.push(...(d ? [dayBar(d, l)] : []), el('div', { className: 'grid' }, ...l.slice(0, left).map(card)));
+    out.push(...(d ? [dayBar(d, l)] : []), el('div', { className: 'grid' }, ...l.slice(0, left).map(i => card(i))));
     left -= l.length;
   }
   const end = el('div');
   $('view').replaceChildren(...out, end);
   if (list.length > limit) more.observe(end);
+}
+
+const nothing = () => el('div', { className: 'empty' }, el('b', { textContent: 'Nothing on tape yet' }),
+  el('p', { textContent: 'Start a game. Clips always holds the last moments, ready to save.' }),
+  el('div', { className: 'start' }, ...[['library', 'clip', `Save the last ${span(config.seconds)}`], ['camera', 'screenshot', 'Take a screenshot'], ['record', 'record', 'Record a whole match'], ['flag', 'bookmark', 'Bookmark a moment']].map(([i, key, text]) =>
+    el('div', {}, icon(i), el('span', { textContent: text }), el('kbd', { textContent: keyName(config.hotkeys[key]) })))));
+
+// ---------- Home: one card for each time you played ----------
+
+/** Clips and matches of one game with never more than an hour in between. Newest session first, oldest clip first. */
+function sessions() {
+  const out = [];
+  for (const [game, l] of Map.groupBy([...items, ...matches], x => x.game)) {
+    let s;
+    for (const x of l.sort((a, b) => a.time - b.time)) {
+      if (!s || x.time - s.to > 36e5) out.push(s = { game, from: x.time, clips: [], matches: [] });
+      s.to = x.time;
+      (x.path ? s.clips : s.matches).push(x);
+    }
+  }
+  return out.sort((a, b) => b.to - a.to);
+}
+const CLOCK = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
+const when = s => `${day(s.to)}, ${CLOCK.formatRange(s.from, s.to)}`;
+const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+function result(m) {
+  const text = m.won == null ? 'Draw' : m.won ? 'Victory' : 'Defeat';
+  return el('div', { className: `result ${text.toLowerCase()}` }, el('b', { textContent: [text, m.score?.join('–')].filter(Boolean).join(' ') }),
+    m.map ? el('span', { textContent: m.map }) : null,
+    m.kda ? el('span', { textContent: m.kda.join(' / '), title: 'Kills, deaths and assists' }) : null);
+}
+function sessionCard(s) {
+  // The best play is the big picture, the others follow in the order they happened.
+  const best = s.clips.toSorted((a, b) => rank(a) - rank(b) || !!isImage(a) - !!isImage(b))[0], others = s.clips.filter(i => i !== best);
+  const room = others.length > 3 ? 4 : others.length > 1 ? 2 : 1, videos = s.clips.filter(i => !isImage(i)), left = others.length - room;
+  const cards = best ? [best, ...others.slice(0, room)].map(i => card(i, s.clips)) : [];
+  if (left > 0) cards.at(-1).querySelector('.thumb').append(el('span', { className: 'rest', textContent: `+${left + 1}` }));
+  return el('section', { className: `session n${cards.length || (s.matches.length > 1 ? '' : 0)}` },
+    el('div', { className: 'who' }, gameIcon(s.game), el('h2', {}, s.game, el('small', { textContent: [when(s), s.clips.length && many(s.clips.length, 'clip')].filter(Boolean).join(' · ') })),
+      videos.length > 1 ? el('button', { className: 'soft', onclick: () => { openViewer(videos[0], videos); running = true; } }, icon('play'), 'Play all') : null),
+    s.matches.length ? el('div', { className: 'results' }, ...s.matches.map(result)) : null,
+    cards.length ? el('div', { className: 'strip' }, ...cards) : null);
+}
+function renderHome() {
+  seen.disconnect();
+  more.disconnect();
+  const all = sessions(), out = [], end = el('div');
+  lit = all.find(s => s.clips.length)?.clips.at(-1).path;
+  glow();
+  if (!all.length) return $('view').replaceChildren(nothing());
+  let left = limit;
+  for (const s of all) {
+    if (left <= 0) break;
+    out.push(sessionCard(s));
+    left -= 5;
+  }
+  $('view').replaceChildren(el('div', { className: 'home' }, ...out), end);
+  if (out.length < all.length) more.observe(end);
 }
 
 // ---------- Stats: what the titles say, counted. Every bar leads to its clips. ----------
@@ -316,7 +390,7 @@ const find = (words, inGame = game) => { go(PAGES[0], inGame); $('search').value
 function renderStats() {
   const from = days && new Date().setHours(0, 0, 0, 0) - (days - 1) * 864e5;
   const list = items.filter(i => !isImage(i) && (!game || i.game === game) && i.time >= from), plays = list.filter(tag);
-  const best = plays.toSorted(SORTS.best[1])[0];
+  const best = plays.toSorted(SORTS.best[1])[0], won = matches.filter(m => (!game || m.game === game) && m.time >= from);
   const tile = (name, value, note, run) => el(run ? 'button' : 'div', { className: 'tile', ...(run && { onclick: run }) }, el('small', { textContent: name }), el('b', { textContent: value }), el('small', { textContent: note }));
 
   const span = days || 30, today = new Date(), dates = Array.from({ length: span }, (_, n) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - span + 1 + n, 12).getTime());
@@ -335,6 +409,7 @@ function renderStats() {
     el('div', { className: 'tiles' },
       tile('Clips', list.length, bytes(list.reduce((a, i) => a + i.size, 0))),
       tile('Plays', plays.length, `${list.filter(i => ['PENTA', 'ACE', '4K'].includes(tag(i))).length} of them 4K or better`),
+      matches.length ? tile('Wins', won.filter(m => m.won).length, `of ${won.length} ${won.length === 1 ? 'match' : 'matches'}`) : null,
       best ? tile('Best play', tag(best), `${label(best)}, ${ago(best.time)}`, () => { go(PAGES[0], game); openViewer(best); }) : tile('Best play', '–', 'No multi-kills yet'),
       tile('Days with clips', perDay.size, perDay.size ? `${(list.length / perDay.size).toFixed(1)} clips a day` : 'Nothing in this time')),
     el('section', { className: 'days' }, el('h2', {}, `Clips per day, last ${span} days`, read),
@@ -352,7 +427,7 @@ function pick(i) {
   if (isImage(i)) return;
   picked ??= [];
   picked = picked.includes(i.path) ? picked.filter(p => p !== i.path) : [...picked, i.path];
-  renderLibrary();
+  if (page.test) renderLibrary(); else go(PAGES[0], '', picked); // from Home: more to choose from there
   renderPicked();
 }
 /** A day of the library: its plays, best first, and a button that picks them for a montage. */
@@ -378,10 +453,11 @@ function renderPicked() {
   $('picked').hidden = !picked;
   $('picked-count').textContent = picked?.length ? `${picked.length} selected` : localStorage.edit ? 'Click clips in the order you want them' : 'Click the clips you want';
   $('picked-montage').disabled = !(picked?.length > 1);
-  $('picked-delete').disabled = $('picked-copy').disabled = !picked?.length;
+  $('picked-delete').disabled = $('picked-copy').disabled = $('picked-album').disabled = !picked?.length;
 }
 const unpick = () => { picked = null; renderLibrary(); renderPicked(); };
 $('picked-cancel').onclick = unpick;
+$('picked-album').onclick = e => albumMenu(e, items.filter(i => picked.includes(i.path)));
 $('picked-copy').onclick = () => copyAll(picked);
 $('picked-delete').onclick = async () => {
   const paths = picked;
@@ -420,20 +496,58 @@ const name = i => { openViewer(i); $('v-name').focus(); $('v-name').setSelection
 const remove = async i => { await call('delete_item', { path: i.path }); deleted([i.path]); };
 const deleted = paths => toast(paths.length > 1 ? `${paths.length} moved to the Recycle Bin` : 'Moved to the Recycle Bin', async () => { await call('restore_items', { paths }); refresh(); });
 
+/** A new title, the date stays. Gives the new path. */
+async function retitle(i, title) {
+  const path = await call('rename_item', { path: i.path, name: title && title + (i.name.match(DATE)?.[0] ?? '') });
+  if (isFavorite(i)) config = (await call('state')).config;
+  return path;
+}
+async function putIn(list, tag, on) {
+  const open = $('viewer').open && current;
+  let path = open?.path;
+  if (open) release();
+  try {
+    for (const i of list) if (ownTags(i).includes(tag) !== on) path = await retitle(i, on ? `${label(i)} ${tag}` : label(i).split(/\s+/).filter(w => w.toLowerCase() !== tag).join(' '));
+    toast(`${on ? 'Added to' : 'Removed from'} ${albumName(tag)}`);
+  } finally {
+    if (picked) unpick();
+    await refresh();
+    if (open) openViewer(items.find(i => i.path === path) ?? open);
+  }
+}
+/** The albums there are, with a check at those that hold all of these clips, and a line for a new one. */
+function albumMenu(e, list) {
+  const own = albumPages().map(a => { const on = list.every(a.test); return el('button', { role: 'menuitemcheckbox', ariaChecked: String(on), onclick: () => { $('menu').hidePopover(); putIn(list, a.id, !on); } }, icon(on ? 'check' : a.icon), a.name); });
+  const name = el('input', { type: 'text', maxLength: 30, placeholder: 'New album', ariaLabel: 'New album' });
+  name.onkeydown = k => {
+    const tag = '#' + name.value.trim().toLowerCase().replace(/[^\p{L}\d_]+/gu, '-').replace(/^-|-$/g, '');
+    if (k.key !== 'Enter' || tag === '#') return;
+    $('menu').hidePopover();
+    putIn(list, tag, true);
+  };
+  showMenu(e, ...own, name);
+  if (!own.length) name.focus();
+}
+
 function openMenu(e, i) {
   e.preventDefault();
   e.stopPropagation();
   const entry = (name, text, run) => el('button', { role: 'menuitem', onclick: () => { $('menu').hidePopover(); run(i); } }, icon(name), text);
-  $('menu').replaceChildren(
+  showMenu(e,
     ...(isImage(i) ? [] : [entry('check', picked?.includes(i.path) ? 'Unselect' : 'Select', pick)]),
     entry('star', isFavorite(i) ? 'Remove favorite' : 'Favorite', favorite),
-    entry('text', 'Rename or #tag', name),
+    entry('album', 'Add to album…', () => albumMenu(e, [i])),
+    entry('text', 'Rename', name),
     entry('copy', 'Copy file', copy),
     entry('folder', 'Show in folder', reveal),
     entry('trash', 'Delete', async x => { await remove(x); refresh(); }));
+}
+function showMenu(e, ...entries) {
+  const at = e.target.getBoundingClientRect(); // first: afterwards the button may be gone
+  $('menu').replaceChildren(...entries);
   $('menu').showPopover();
   // A keyboard click has no pointer position: hang the menu on the button instead.
-  const at = e.target.getBoundingClientRect(), m = $('menu').getBoundingClientRect();
+  const m = $('menu').getBoundingClientRect();
   $('menu').style.left = Math.min(e.clientX || at.left, innerWidth - m.width - 8) + 'px';
   $('menu').style.top = Math.min(e.clientY || at.bottom, innerHeight - m.height - 8) + 'px';
   $('menu').firstChild.focus();
@@ -448,17 +562,12 @@ $('menu').onkeydown = e => {
 let video = null;
 const range = { start: 0, end: 0 };
 
-/** The others from the same game with never more than half an hour in between, oldest first. */
-function sameMatch(i) {
-  const of = items.filter(x => x.game === i.game && !isImage(x)).sort((a, b) => a.time - b.time), at = of.indexOf(i);
-  if (at < 0) return [];
-  let from = at, to = at;
-  while (from > 0 && of[from].time - of[from - 1].time < 18e5) from--;
-  while (to < of.length - 1 && of[to + 1].time - of[to].time < 18e5) to++;
-  return of.slice(from, to + 1).filter(x => x !== i);
-}
+/** What "next" goes through when it is not the page behind the player. running: plays on by itself. */
+let playlist = null, running = false;
 
-function openViewer(i) {
+function openViewer(i, through = playlist) {
+  playlist = through?.some(x => x.path === i.path) ? through : null;
+  running &&= !!playlist;
   current = i;
   watched.add(i.path);
   const isVideo = !isImage(i);
@@ -468,12 +577,16 @@ function openViewer(i) {
   $('v-close').lastElementChild.textContent = game || page.name;
   // What comes after this one, then what came before.
   const list = visible(), at = list.findIndex(x => x.path === i.path);
-  const match = sameMatch(i), rest = [...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].filter(x => !match.includes(x)).slice(0, 40);
-  const next = x => el('button', { className: 'next', title: x.name, onclick: () => openViewer(x) },
+  const s = sessions().find(s => s.clips.some(x => x.path === i.path)) ?? { clips: [], matches: [] }, played = s.clips.length > 1 ? s.clips : [];
+  const rest = [...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].filter(x => !played.includes(x)).slice(0, 40);
+  const next = x => el('button', { className: 'next', title: x.name, ariaCurrent: String(x.path === i.path), onclick: () => openViewer(x) },
       el('span', { className: 'thumb' }, picture(x), isImage(x) ? null : el('span', { className: 'long', textContent: time(x.seconds) }), tag(x) ? el('span', { className: 'tag', textContent: tag(x) }) : null),
-      el('span', {}, el('b', { textContent: label(x) }), el('small', { textContent: x.game }), el('small', { textContent: ago(x.time) })));
-  $('v-more').replaceChildren(...[['Same match', match], ['More clips', rest]].flatMap(([name, l]) => l.length ? [el('h2', { textContent: name }), ...l.map(next)] : []));
+      el('span', {}, el('b', { textContent: plain(x) || label(x) }), played.includes(x) ? null : el('small', { textContent: x.game }), el('small', { textContent: ago(x.time) })));
+  $('v-more').replaceChildren(
+    ...(played.length + s.matches.length ? [el('div', { className: 'who' }, gameIcon(s.game), el('h2', {}, s.game, el('small', { textContent: when(s) }))), ...s.matches.map(result), ...played.map(next)] : []),
+    ...(rest.length ? [el('h2', { textContent: 'More clips' }), ...rest.map(next)] : []));
   document.querySelector('.v-side').scrollTop = 0;
+  $('v-more').querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
   $('v-fav').classList.toggle('on', isFavorite(i));
   $('v-prev').disabled = !neighbor(-1);
   $('v-next').disabled = !neighbor(1);
@@ -635,7 +748,7 @@ function tick() {
   const { ended } = video;
   if (ended || video.currentTime >= range.end) {
     // A trimmed clip repeats, so that the cut can be judged.
-    if (localStorage.next && !range.start && range.end === current.seconds && neighbor(1) && !isImage(neighbor(1))) return move(1);
+    if ((localStorage.next || running) && !range.start && range.end === current.seconds && neighbor(1) && !isImage(neighbor(1))) return move(1);
     video.currentTime = range.start;
     if (ended) video.play();
   }
@@ -683,9 +796,10 @@ drawAuto();
 const leave = () => morph(current.path, () => $('viewer').close());
 $('v-close').onclick = leave;
 $('v-reveal').onclick = () => reveal(current);
+$('v-album').onclick = e => albumMenu(e, [current]);
 $('v-copy').onclick = () => copy(current);
 $('v-fav').onclick = async () => { await favorite(current); $('v-fav').classList.toggle('on', isFavorite(current)); };
-const neighbor = step => { const list = visible(); return list[list.findIndex(i => i.path === current.path) + step]; };
+const neighbor = step => { const list = playlist ?? visible(); return list[list.findIndex(i => i.path === current.path) + step]; };
 const move = step => { const next = neighbor(step); if (next) openViewer(next); };
 $('v-prev').onclick = () => move(-1);
 $('v-next').onclick = () => move(1);
@@ -701,8 +815,7 @@ $('v-name').onchange = async () => {
   const from = current;
   release();
   try {
-    const path = await call('rename_item', { path: from.path, name: $('v-name').value.trim() && $('v-name').value.trim() + (from.name.match(DATE)?.[0] ?? '') });
-    config = (await call('state')).config;
+    const path = await retitle(from, $('v-name').value.trim());
     await refresh();
     openViewer(items.find(i => i.path === path) ?? from);
   } catch { openViewer(from); }
@@ -728,11 +841,11 @@ $('v-export').onclick = async () => {
     exportKind();
   }
 };
-$('viewer').onclose = () => { release(); glow(); $('stage').replaceChildren(); refresh(); };
+$('viewer').onclose = () => { release(); playlist = null; running = false; glow(); $('stage').replaceChildren(); refresh(); };
 /** Arrow keys walk over the cards. */
 function browse(e) {
   const way = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -2, ArrowDown: 2 }[e.key];
-  if (!way || !page.test || e.target.matches('input, select, textarea') && !(e.key === 'ArrowDown' && e.target === $('search'))) return;
+  if (!way || !page.test && page !== HOME || e.target.matches('input, select, textarea') && !(e.key === 'ArrowDown' && e.target === $('search'))) return;
   const all = [...document.querySelectorAll('.clip')], at = all.indexOf(document.activeElement);
   let to = all[at + way];
   if (at < 0) to = all[0];
@@ -747,7 +860,7 @@ function browse(e) {
 document.onkeydown = e => {
   if (e.key === 'f' && e.ctrlKey || e.key === '/' && !e.target.matches('input, textarea')) { e.preventDefault(); $('search').select(); return; }
   if (!$('viewer').open && !$('menu').matches(':popover-open')) return browse(e);
-  if (!$('viewer').open || e.target.matches('#v-name, #v-text, #search, select')) return;
+  if (!$('viewer').open || $('menu').matches(':popover-open') || e.target.matches('#v-name, #v-text, #search, select')) return;
   if (e.key === 'Escape') return document.fullscreenElement ? document.exitFullscreen() : leave();
   const seek = { ArrowLeft: -5, ArrowRight: 5 }[e.key], frame = { ',': -1, '.': 1 }[e.key], way = { PageUp: -1, PageDown: 1 }[e.key];
   const size = { '+': 1.4, '=': 1.4, '-': 1 / 1.4, 0: 0 }[e.key];
@@ -901,7 +1014,7 @@ async function renderSettings() {
     group(hotkey('clip', 'Save clip'), hotkey('long', 'Save long clip'), hotkey('screenshot', 'Screenshot'), hotkey('record', 'Start or stop recording'), hotkey('bookmark', 'Bookmark a moment')),
     el('p', { className: 'note', textContent: 'Click a key, then press the new one, alone or with Ctrl, Alt or Shift. Backspace removes it, Esc cancels.' }),
     title('In the app'),
-    group(...[['Search', 'Ctrl F'], ['Walk over the clips', '← → ↑ ↓'], ['Favorite', 'S'], ['Play or pause', 'Space'], ['5 seconds back or forward', '← →'], ['One frame back or forward', ', .'], ['Next kill or bookmark', 'N'], ['Full screen', 'F'], ['Zoom', '+ − 0'], ['Mute', 'M'], ['Newer or older clip', 'PgUp PgDn'], ['Delete', 'Del']]
+    group(...[['Search', 'Ctrl F'], ['Walk over the clips', '← → ↑ ↓'], ['Favorite', 'S'], ['Play or pause', 'Space'], ['5 seconds back or forward', '← →'], ['One frame back or forward', ', .'], ['Next kill or bookmark', 'N'], ['Full screen', 'F'], ['Zoom', '+ − 0'], ['Mute', 'M'], ['Previous or next clip', 'PgUp PgDn'], ['Delete', 'Del']]
       .map(([text, keys]) => row(text, el('span', { className: 'keys' }, ...keys.split(' ').map(k => el('kbd', { textContent: k }))), null))),
 
     title('Games'), games,
@@ -1010,6 +1123,7 @@ const ENCODERS = { h264_nvenc: 'NVIDIA GPU', h264_amf: 'AMD GPU', h264_qsv: 'Int
 function renderStatus() {
   const s = status;
   $('live').title = s.error ?? '';
+  $('live-icon').replaceChildren(...(s.game && icons[s.game] ? [gameIcon(s.game)] : []));
   $('deck').className = [s.buffering && 'on', s.recording && 'rec', s.error && 'bad'].filter(Boolean).join(' ');
   $('live-title').textContent = s.recording ? 'Recording' : s.game ?? (s.buffering ? 'Desktop' : config.enabled ? 'Waiting for a game' : 'Replay is off');
   $('live-text').textContent = s.error ?? (s.buffering ? ENCODERS[s.encoder] ?? s.encoder : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
@@ -1062,13 +1176,14 @@ listen('saved', async e => {
   if (!$('viewer').open) await refresh();
   toast(`Saved: ${label({ name })}`, async () => { await refresh(); const i = items.find(i => i.path === e.payload); if (i) openViewer(i); }, 'Watch');
 });
+listen('match', () => { if (!$('viewer').open) refresh(); });
 listen('problem', e => toast(e.payload));
 addEventListener('focus', () => { if (config && !$('viewer').open) refresh(); });
 
 (async () => {
   ({ version, config, status } = await call('state'));
   renderStatus();
-  go(PAGES[0]);
+  go(HOME);
   // The window stays hidden until now. Nothing is on screen yet, so no animation frame would come.
   paint($('v-volume'));
   invoke('ready');

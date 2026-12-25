@@ -50,6 +50,22 @@ fn file_for(app: &App, game: &str, kind: &str, label: &str, ext: &str) -> Result
     Ok(unused(&dir, &format!("{} {}", clean(label), chrono::Local::now().format("%Y-%m-%d %H-%M-%S")), ext))
 }
 
+/// Keeps the icon of a game for the window. Games are only running now and then, their clips are always there.
+pub fn keep_icon(app: &App, game: &sys::Game) -> Result<()> {
+    let out = app.cache.join("icons").join(clean(&game.name) + ".ico");
+    if !out.exists() {
+        fs::create_dir_all(out.parent().unwrap())?;
+        fs::write(out, sys::icon(game.pid).context("no icon")?)?;
+    }
+    Ok(())
+}
+
+/// By folder name of the game.
+pub fn icons(app: &App) -> BTreeMap<String, PathBuf> {
+    let files = fs::read_dir(app.cache.join("icons")).into_iter().flatten().flatten().map(|f| f.path());
+    files.filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), p))).collect()
+}
+
 pub fn list(root: &Path) -> Vec<Item> {
     let dirs = |p: &Path| fs::read_dir(p).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).collect::<Vec<_>>();
     // Opening thousands of files each time the window comes to the front is slow; most did not change.

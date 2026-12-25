@@ -92,7 +92,7 @@ mod win {
             Graphics::{
                 Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
                 Gdi::{
-                    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteObject,
+                    BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, DIB_RGB_COLORS, GetDIBits, CreateFontW, CreateRoundRectRgn, CreateSolidBrush, DEFAULT_CHARSET, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DeleteObject,
                     DrawTextW, FillRect, GetDC, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, OUT_DEFAULT_PRECIS, ReleaseDC,
                     SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT, UpdateWindow,
                 },
@@ -104,7 +104,7 @@ mod win {
                 Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
             },
             UI::WindowsAndMessaging::{
-                CreateWindowExW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MSG,
+                CreateWindowExW, DestroyIcon, DestroyWindow, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW, DispatchMessageW, EnumWindows, GetClientRect, GetForegroundWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, LWA_ALPHA, MSG,
                 PM_REMOVE, PeekMessageW, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, SetWindowDisplayAffinity, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
                 WS_EX_TRANSPARENT, WS_POPUP,
             },
@@ -142,6 +142,45 @@ mod win {
             r.ok()?;
             Some(String::from_utf16_lossy(&buf[..len as usize]))
         }
+    }
+
+    /// The picture of a program as an .ico file, read from its exe on the disk like Explorer does.
+    pub fn icon(pid: u32) -> Option<Vec<u8>> {
+        const SIZE: i32 = 64;
+        let mut path = [0u16; 260];
+        let name: Vec<u16> = exe_path(pid)?.encode_utf16().collect();
+        path[..259].get_mut(..name.len())?.copy_from_slice(&name);
+        let (mut icon, mut parts) = ([HICON::default()], ICONINFO::default());
+        // 40 bytes that the file format shares with Windows.
+        let mut head = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: SIZE, biHeight: SIZE, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
+        unsafe {
+            if PrivateExtractIconsW(&path, 0, SIZE, SIZE, Some(&mut icon), None, 0) != 1 || icon[0].is_invalid() {
+                return None;
+            }
+            let ok = GetIconInfo(icon[0], &mut parts).is_ok();
+            let dc = GetDC(None);
+            let lines = if ok { GetDIBits(dc, parts.hbmColor, 0, SIZE as u32, Some(pixels.as_mut_ptr().cast()), &mut head, DIB_RGB_COLORS) } else { 0 };
+            ReleaseDC(None, dc);
+            let _ = (DeleteObject(parts.hbmColor.into()), DeleteObject(parts.hbmMask.into()), DestroyIcon(icon[0]));
+            if lines != SIZE {
+                return None;
+            }
+        }
+        // Old icons have no transparency of their own: show the square.
+        if pixels.iter().skip(3).step_by(4).all(|a| *a == 0) {
+            pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        }
+        let mask = [0u8; (SIZE * SIZE / 8) as usize];
+        let size = (40 + pixels.len() + mask.len()) as u32;
+        let mut out = vec![0, 0, 1, 0, 1, 0, SIZE as u8, SIZE as u8, 0, 0, 1, 0, 32, 0];
+        // Both pictures count for the height: the colors and the mask.
+        for n in [size, 22, 40, SIZE as u32, SIZE as u32 * 2, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend(pixels);
+        out.extend(mask);
+        Some(out)
     }
 
     /// A game that uses the whole GPU would starve the capture, and the clip stutters.
@@ -404,6 +443,20 @@ mod win {
         }
 
         #[test]
+        fn reads_icons() {
+            let mut c = Command::new("cmd").stdin(std::process::Stdio::piped()).spawn().unwrap(); // waits for input
+            let icon = icon(c.id());
+            let _ = c.kill();
+            let icon = icon.unwrap();
+            if let Ok(to) = std::env::var("CLIPS_ICON") {
+                std::fs::write(to, &icon).unwrap();
+            }
+            assert_eq!(icon.len(), 22 + 40 + 64 * 64 * 4 + 512);
+            let shown = icon[62..].chunks(4).take(4096).filter(|p| p[3] > 200).count();
+            assert!(shown > 400, "{shown} pixels");
+        }
+
+        #[test]
         fn captures_everything_but_us() {
             // Needs no audio device. A PC without the API must fail cleanly, not hang.
             let (q, stop) = (Mutex::new(Queue::default()), AtomicBool::new(false));
@@ -475,6 +528,9 @@ mod stub {
             std::thread::sleep(Duration::from_millis(10));
         }
         Ok(())
+    }
+    pub fn icon(_: u32) -> Option<Vec<u8>> {
+        None
     }
     pub fn beep(_: Option<PathBuf>) {}
     pub fn popup(_: String, _: String) {}

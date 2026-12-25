@@ -2,16 +2,18 @@
 
 Instant replay for Windows games. Press **F8** and the last 15 seconds are saved. Local only: no account, no cloud.
 
+- **Home**: every time you played is one card, with its clips side by side, the results of the matches and "Play all"
 - **Replay buffer**: 5 s to 10 min, 420p to 4K, 15 to 120 fps, captured and encoded on the GPU (NVENC, AMF, Quick Sync)
 - **Replay tape**: see the buffer with your kills on it, click any point to clip from there
 - **Auto clips**: CS2, VALORANT and League of Legends, you choose what triggers (2K, 3K, ace, pentakill, ...) and how much is kept before and after
 - **Sound per app**: game, Spotify, Discord, any other app, each with its own volume, plus microphone
 - **Fit to screen**: 4:3 and other custom resolutions fill 16:9 without black bars
-- **Titles that say what happened**: CS2 clips are named after the play, gun and map
+- **Match results**: score, map, kills, deaths and assists when a match ends (CS2 and LoL; VALORANT tells score and map)
+- **Titles that say what happened**: CS2 clips are named after the play, gun and map, VALORANT clips after the play and map
 - **Your own hotkeys** for clip, long clip (Shift+F8, last minute), screenshot and recording
 - **Screenshots** (F9) and full **recordings** (F10)
 - **Stats**: clips per day, plays, maps and guns, every bar leads to its clips
-- **Library**: search like "3K Mirage yesterday", #tags, favorites, drag clips into your editor
+- **Library**: search like "3K Mirage yesterday", albums, favorites, drag clips into your editor
 - **Sound afterwards**: game, microphone and every app are tracks of their own
 - **Editing**, off until you want it: trim, montage of several clips, slow motion, GIF, vertical 9:16, under 10 MB, save a frame
 
@@ -41,6 +43,10 @@ Videos/Clips/
 - **League of Legends** reports events through Riot's official Live Client Data API on your PC. Nothing to set up.
 
 - **Deathmatch, warmup and arcade modes** make no auto clips unless you turn them on in Settings. CS2 sends its mode; for VALORANT the Riot Client on your PC is asked. If it does not answer, the play is clipped.
+
+## Albums
+
+An album is a word like `#funny` in the file name. It stays with the clip when you move or copy the file, and every other program can search for it.
 
 ## Limits
 

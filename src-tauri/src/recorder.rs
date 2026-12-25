@@ -350,6 +350,11 @@ pub fn supervise(app: Arc<App>) {
             finish_recording(&app);
             app.ring.lock().unwrap().clear();
             *app.game.lock().unwrap() = game.clone();
+            if let Some(g) = &game
+                && let Err(e) = library::keep_icon(&app, g)
+            {
+                eprintln!("icon of {}: {e:#}", g.name);
+            }
             (failures, retry_at, error) = (0, Instant::now(), None);
             NO_FEED.store(false, Ordering::Relaxed);
             // A busy driver at startup must not mean the CPU for good. Once is enough: it takes seconds of replay.

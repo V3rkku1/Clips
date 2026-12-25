@@ -8,6 +8,15 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.13**
+- Home: every time you played is one card, with the clips side by side. "Play all" runs through them
+- The player lists the clips of that session as a playlist, with the results of the matches
+- When a match ends, a short message shows how it went: score, map, kills, deaths and assists. CS2 and League of Legends report all of it, VALORANT the score and the map. Home and Stats keep the results
+- Albums in the sidebar: right-click a clip, or select several. Your #tags are albums now
+- VALORANT clips have the map in their name, like "Triple Kill on Ascent"
+- Real game icons, once a game has run with this version
+- The sidebar shows how full your disk or library limit is
+
 **New in 0.12: much lighter**
 - The download is a quarter of the size, and Clips takes about 25 MB on disk instead of 110 MB
 - VALORANT auto clips and sound take about half the processor time while you play

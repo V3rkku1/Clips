@@ -36,6 +36,7 @@ function mock() {
     delete_item: a => { bin.push(...db.filter(i => i.path === a.path)); db.splice(db.findIndex(i => i.path === a.path), 1); },
     restore_items: a => { db.push(...bin.filter(i => a.paths.includes(i.path))); db.sort((x, y) => y.time - x.time); },
     rename_item: a => { const i = db.find(i => i.path === a.path); i.path = i.path.replace(i.name, a.name); i.name = a.name; return i.path; },
+    games: () => ({ icons: window.icons ?? {}, matches: window.matches ?? [] }),
     disk_free: () => window.free ?? 200e9,
     devices: () => ({ apps: [], mics: [], programs: [] }),
     check_update: () => window.update ?? null,
@@ -73,7 +74,7 @@ after(async () => { await browser.close(); server.close(); });
 beforeEach(() => open());
 afterEach(async () => { await p.context().close(); assert.deepEqual(problems, []); });
 
-async function open({ width = 1180, height = 760, storage = {}, ...more } = {}) {
+async function open({ width = 1180, height = 760, storage = {}, home = false, ...more } = {}) {
   await p?.context().close();
   const context = await browser.newContext({ viewport: { width, height }, ...more });
   p = await context.newPage();
@@ -86,6 +87,7 @@ async function open({ width = 1180, height = 760, storage = {}, ...more } = {}) 
   await p.addInitScript(mock);
   await p.goto(`http://localhost:${server.address().port}/`);
   await p.locator('.cell').first().waitFor();
+  if (!home) await p.locator('nav button', { hasText: 'Clips' }).click();
 }
 const cards = () => p.locator('.cell').count();
 const last = name => p.evaluate(n => calls.findLast(c => c[0] === n)?.[1], name);
@@ -107,7 +109,7 @@ test('search understands plays, maps, days, games and tags', async () => {
 });
 
 test('filters, time and order', async () => {
-  for (const [name, count] of [[/^New/, 2], [/^ACE/, 1], [/^#funny/, 1], [/^All/, 6]]) {
+  for (const [name, count] of [[/^New/, 2], [/^ACE/, 1], [/^All/, 6]]) {
     await button(name, false).click();
     assert.equal(await cards(), count, String(name));
   }
@@ -172,6 +174,7 @@ test('a card opens in the player and closes back', async () => {
   assert.deepEqual(await p.locator('#moments button').allTextContents(), ['Kill', '2K', 'Death']);
   assert.equal(await p.locator('.v-cards').isVisible(), false, 'editing is off at first');
   assert.equal(await p.locator('.next').count(), 5);
+  assert.equal(await p.locator('.next[aria-current=true]').count(), 0, 'nothing else from that session');
   await p.keyboard.press('Escape');
   await until(() => p.locator('#viewer[open]').count(), 0);
   await until(() => p.locator('#stage video').count(), 0, 'the file is let go');
@@ -230,12 +233,73 @@ test('pointing at a card plays it from before the first kill', async () => {
 
 test('rename keeps the date and adds a tag', async () => {
   await p.locator('.cell').nth(1).click({ button: 'right' });
-  await p.getByRole('menuitem', { name: 'Rename or #tag' }).click();
+  await p.getByRole('menuitem', { name: 'Rename' }).click();
   await p.keyboard.type(' #clutch');
   await p.keyboard.press('Enter');
   await until(async () => (await last('rename_item'))?.name, 'Triple Kill #clutch 2026-12-23 13-41-02');
   await p.click('#v-close');
-  await button(/^#clutch/, false).waitFor();
+  await p.locator('#games button', { hasText: 'clutch' }).waitFor();
+});
+
+test('albums: a new one, several clips at once, out again, from the player', async () => {
+  const count = name => p.locator('#games button', { hasText: name }).locator('small').textContent();
+  assert.equal(await count('funny'), '1');
+  await button('Select').click();
+  await p.locator('.clip').nth(0).click();
+  await p.locator('.clip').nth(1).click();
+  await button('Add to album').click();
+  await p.getByLabel('New album').fill('  Best of: 2026! ');
+  await p.keyboard.press('Enter');
+  await until(async () => (await last('rename_item'))?.name, 'Triple Kill #best-of-2026 2026-12-23 13-41-02');
+  await until(() => count('best of 2026'), '2');
+  await p.locator('#games button', { hasText: 'best of 2026' }).click();
+  assert.equal(await cards(), 2);
+  assert.match(await p.textContent('h1'), /^best of 2026/);
+  await p.locator('.cell').first().click({ button: 'right' });
+  await p.getByRole('menuitem', { name: 'Add to album' }).click();
+  await shot('album');
+  await p.getByRole('menuitemcheckbox', { name: 'best of 2026', checked: true }).click();
+  await until(cards, 1);
+  assert.equal((await last('rename_item')).name, 'Ace with M4A1-S on Mirage 2026-12-23 14-05-33');
+  await watch(0);
+  await p.click('#v-album');
+  await p.getByRole('menuitemcheckbox', { name: 'funny' }).click();
+  await until(() => p.inputValue('#v-name'), 'Triple Kill #best-of-2026 #funny');
+  await until(() => p.evaluate(() => video.readyState > 1), true);
+});
+
+test('home: one card for each time you played, with the results', async () => {
+  await open({ home: true });
+  await p.evaluate(() => {
+    const cs = 'Counter-Strike 2', t = db[0].time;
+    for (const [n, min] of [[1, 5], [2, 20], [3, 40], [4, 60], [5, 75], [6, 150]]) db.push({ ...db[0], name: `Double Kill ${n}`, path: `C:\\V\\h${n}.mp4`, time: t - min * 6e4 });
+    db.sort((a, b) => b.time - a.time);
+    icons = { [cs]: 'pic-7' };
+    window.icons = icons;
+    window.matches = [{ game: cs, time: t - 3e4, map: 'Mirage', score: [13, 9], won: true, kda: [21, 14, 5] }, { game: cs, time: t - 45 * 6e4, map: 'Dust 2', score: [7, 13], won: false, kda: [12, 16, 3] }, { game: 'League of Legends', time: t - 5 * 36e5, map: null, score: null, won: false, kda: [2, 9, 4] }];
+    return refresh();
+  });
+  await shot('home');
+  const first = p.locator('.session').first();
+  assert.deepEqual(await first.locator('.result').allInnerTexts(), ['Defeat 7–13\nDust 2\n12 / 16 / 3', 'Victory 13–9\nMirage\n21 / 14 / 5']);
+  assert.match(await first.locator('.cell .about b').first().textContent(), /^Ace/, 'the best play is the big one');
+  assert.deepEqual(await first.locator('.cell .about b').evaluateAll(l => l.slice(1).map(b => b.textContent)), ['Double Kill 5', 'Double Kill 4', 'Double Kill 3', 'Double Kill 2']);
+  assert.equal(await first.locator('.rest').textContent(), '+2', 'counts the one it lies on');
+  assert.deepEqual(await p.locator('.who h2').evaluateAll(l => l.slice(0, 5).map(h => h.firstChild.textContent)), ['Counter-Strike 2', 'VALORANT', 'Counter-Strike 2', 'League of Legends', 'Counter-Strike 2']);
+  // Plays through the session, oldest first, and stops there.
+  await first.getByRole('button', { name: 'Play all' }).click();
+  await until(() => p.inputValue('#v-name'), 'Double Kill 5');
+  await shot('session');
+  assert.equal(await p.locator('.next[aria-current=true] b').textContent(), 'Double Kill 5');
+  assert.equal(await button('Previous clip').isDisabled(), true);
+  await until(() => p.evaluate(() => video.readyState > 1), true);
+  await p.evaluate(() => { video.currentTime = video.duration - .3; return video.play(); });
+  await until(() => p.inputValue('#v-name'), 'Double Kill 4');
+  await p.keyboard.press('Escape');
+  await until(() => p.locator('#viewer[open]').count(), 0);
+  // A game in the sidebar leads to its clips.
+  await p.locator('#games button', { hasText: 'Counter-Strike 2' }).click();
+  assert.equal(await cards(), 8);
 });
 
 test('editing tools: trim, formats, sound, replace', async () => {
@@ -337,11 +401,12 @@ test('arrow keys walk over the cards', async () => {
   await until(async () => (await last('set_config'))?.config.favorites.length, 1);
 });
 
-test('clips of the same match come first in the player', async () => {
-  await p.evaluate(() => { for (const [n, min] of [[1, 10], [2, 35], [3, 90]]) db.push({ ...db[1], name: `Double Kill ${n}`, path: `C:\\V\\m${n}.mp4`, time: db[1].time - min * 6e4 }); db.sort((a, b) => b.time - a.time); return refresh(); });
+test('clips of the same session come first in the player', async () => {
+  await p.evaluate(() => { for (const [n, min] of [[1, 10], [2, 65], [3, 130]]) db.push({ ...db[1], name: `Double Kill ${n}`, path: `C:\\V\\m${n}.mp4`, time: db[1].time - min * 6e4 }); db.sort((a, b) => b.time - a.time); return refresh(); });
   await watch(1);
-  assert.deepEqual(await p.locator('.v-side h2').allTextContents(), ['Same match', 'More clips']);
-  assert.deepEqual(await p.locator('.next b').evaluateAll(l => l.slice(0, 2).map(b => b.textContent)), ['Double Kill 2', 'Double Kill 1']);
+  assert.deepEqual(await p.locator('.v-side h2').evaluateAll(l => l.map(h => h.firstChild.textContent)), ['VALORANT', 'More clips']);
+  assert.deepEqual(await p.locator('.next b').evaluateAll(l => l.slice(0, 3).map(b => b.textContent)), ['Double Kill 2', 'Double Kill 1', 'Triple Kill']);
+  assert.equal(await p.locator('.next[aria-current=true] b').textContent(), 'Triple Kill');
 });
 
 test('disk space, and old clips are deleted only when asked', async () => {
@@ -374,6 +439,10 @@ test('fits the smallest window', async () => {
   await shot('small');
   await watch(0);
   assert.deepEqual(await wide(), []);
+  await p.locator('nav button', { hasText: 'Home' }).click();
+  assert.deepEqual(await wide(), []);
+  await shot('small-home');
+  await watch(0);
   const box = await p.locator('#v-export').boundingBox();
   assert.ok(box.x > 224 && box.x + box.width < 960);
 });

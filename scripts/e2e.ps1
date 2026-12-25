@@ -95,8 +95,8 @@ function Show-Load($state, $seconds = 10) {
     if ($p.Name -eq 'clips' -and ($mb -gt 40 -or $cpu -gt .1)) { throw 'Clips is not light any more' }
   }
 }
-function Send-Kills($n, $mode = 'competitive') {
-  $body = @{ provider = @{ steamid = '1' }; map = @{ phase = 'live'; mode = $mode; name = 'de_mirage' }; player = @{ steamid = '1'; team = 'CT'; state = @{ round_kills = $n; round_killhs = 0 }; match_stats = @{ deaths = 0; mvps = 0 }; weapons = @{ weapon_0 = @{ name = 'weapon_ak47'; type = 'Rifle'; state = 'active' } } } } | ConvertTo-Json -Depth 5
+function Send-Kills($n, $mode = 'competitive', $phase = 'live') {
+  $body = @{ provider = @{ steamid = '1' }; map = @{ phase = $phase; mode = $mode; name = 'de_mirage'; team_ct = @{ score = 13 }; team_t = @{ score = 9 } }; player = @{ steamid = '1'; team = 'CT'; state = @{ round_kills = $n; round_killhs = 0 }; match_stats = @{ kills = 21; deaths = 0; assists = 5; mvps = 0 }; weapons = @{ weapon_0 = @{ name = 'weapon_ak47'; type = 'Rifle'; state = 'active' } } } } | ConvertTo-Json -Depth 5
   Invoke-WebRequest http://127.0.0.1:38476 -Method Post -Body $body -UseBasicParsing | Out-Null
 }
 Add-Type -Name Keys -Namespace Win -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);
@@ -130,6 +130,10 @@ try {
   0, 1, 2, 3 | ForEach-Object { Send-Kills $_; Start-Sleep -Milliseconds 700 }
   $triple = Wait-File 'Triple Kill with AK-47 on Mirage *.mp4' 15
   if (Get-ChildItem $lib -Recurse -Filter 'Double Kill*') { throw 'One play gave two clips' }
+  1..2 | ForEach-Object { Send-Kills 3 competitive gameover }
+  Start-Sleep 1
+  $match = @(Get-Content "$config\matches.jsonl")
+  if ($match.Count -ne 1 -or $match[0] -notlike '*"map":"Mirage","score":`[13,9`],"won":true,"kda":`[21,0,5`]*') { throw "Wrong result of the match: $match" }
   [Win.Keys]::keybd_event(0x78, 0, 0, 0); [Win.Keys]::keybd_event(0x78, 0, 2, 0)
   Wait-File 'Screenshot on Mirage *.png' 10 | Out-Null
   $g.Kill()
@@ -174,15 +178,17 @@ try {
   Show-Load 'window open'
 
   "--- Drag a clip into another program"
-  $dropped = "$out\dropped.txt"
-  $games += Start-Process $target -ArgumentList "`"$dropped`"" -PassThru
-  Start-Sleep 2
   $r = New-Object Win.Keys+Box
   [Win.Keys]::GetWindowRect($w, [ref]$r) | Out-Null
-  $x = $r.Left + 224 + 24 + 100; $y = $r.Top + 340 # the middle of the first card, the second is 240 or more to the right
   $moveTo = { param($x, $y) [Windows.Forms.Cursor]::Position = New-Object Drawing.Point $x, $y; [Win.Keys]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60 }
   $press = { [Win.Keys]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 200 }
   $release = { [Win.Keys]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 300 }
+  $x = $r.Left + 100; $y = $r.Top + 118 # "Clips" in the sidebar, below "Home"
+  & $moveTo $x $y; & $press; & $release; Start-Sleep 1
+  $dropped = "$out\dropped.txt"
+  $games += Start-Process $target -ArgumentList "`"$dropped`"" -PassThru
+  Start-Sleep 2
+  $x = $r.Left + 224 + 24 + 100; $y = $r.Top + 340 # the middle of the first card, the second is 240 or more to the right
   function Drag-Clips($count) {
     Remove-Item $dropped -ErrorAction SilentlyContinue
     & $moveTo $x $y; & $press

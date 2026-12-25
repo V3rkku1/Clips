@@ -5,6 +5,7 @@ mod autoclip;
 mod config;
 mod killfeed;
 mod library;
+mod matches;
 mod recorder;
 mod ring;
 mod sys;
@@ -45,8 +46,8 @@ pub struct App {
     pub status: Mutex<Status>,
     pub game: Mutex<Option<sys::Game>>,
     pub recording: Mutex<Option<PathBuf>>,
-    /// Map being played, when the game tells.
-    pub map: Mutex<Option<String>>,
+    /// The game that tells its map, and the map being played.
+    pub map: Mutex<(&'static str, Option<String>)>,
     /// Kills and other events the games reported lately, shown on the replay strip.
     pub marks: Mutex<VecDeque<(Instant, String)>>,
     /// Newest picture of the kill feed, until someone has looked at it.
@@ -63,10 +64,10 @@ impl App {
         }
     }
 
-    /// Only CS2 reports a map, and it may still be open behind another game.
+    /// The game that told it may still be open behind another one.
     pub fn current_map(&self) -> Option<String> {
-        let cs2 = self.game.lock().unwrap().as_ref().is_some_and(|g| g.name == "Counter-Strike 2");
-        self.map.lock().unwrap().clone().filter(|_| cs2)
+        let (game, map) = self.map.lock().unwrap().clone();
+        map.filter(|_| self.game.lock().unwrap().as_ref().is_some_and(|g| g.name == game))
     }
 
     /// "Clip on Mirage", or "Hades Clip" where the map is unknown.
@@ -230,6 +231,7 @@ fn allow_folder(app: &App, cfg: &Config) {
     let _ = scope.allow_directory(&cfg.folder, true);
     let _ = scope.allow_directory(app.cache.join("thumbs"), true);
     let _ = scope.allow_directory(app.cache.join("tracks"), true);
+    let _ = scope.allow_directory(app.cache.join("icons"), true);
 }
 
 fn bind_hotkeys(app: &Arc<App>, cfg: &Config) -> Reply<()> {
@@ -255,6 +257,12 @@ fn bind_hotkeys(app: &Arc<App>, cfg: &Config) -> Reply<()> {
 fn list_items(app: Shared) -> Vec<Item> {
     let folder = app.cfg.read().unwrap().folder.clone();
     library::list(&folder)
+}
+
+/// What is known about the games besides their clips.
+#[tauri::command(async)]
+fn games(app: Shared) -> Value {
+    json!({ "icons": library::icons(&app), "matches": matches::list(&app) })
 }
 
 #[tauri::command(async)]
@@ -522,7 +530,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
-            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, disk_free, thumbnail, filmstrip, rename_item, delete_item, restore_items, export_item, copy_items, drag_items, reveal, set_sound, play_sound, check_update, open_releases, devices, setup_cs2
+            capture, clip_last, buffer, ready, save_frame, details, split_tracks, montage, state, set_config, list_items, games, disk_free, thumbnail, filmstrip, rename_item, delete_item, restore_items, export_item, copy_items, drag_items, reveal, set_sound, play_sound, check_update, open_releases, devices, setup_cs2
         ])
         .build(tauri::generate_context!())
         .expect("could not start")
