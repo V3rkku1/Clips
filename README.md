@@ -8,7 +8,7 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 - **Auto clips**: CS2, VALORANT and League of Legends, you choose what triggers (2K, 3K, ace, pentakill, ...) and how much is kept before and after
 - **Sound per app**: game, Spotify, Discord, any other app, each with its own volume, plus microphone
 - **Fit to screen**: 4:3 and other custom resolutions fill 16:9 without black bars
-- **Match results**: score, map, kills, deaths and assists when a match ends (CS2 and LoL; VALORANT tells score and map)
+- **Match results**: when a match ends, CS2 tells score, map, kills, deaths and assists, LoL kills, deaths and assists, VALORANT score and map
 - **Titles that say what happened**: CS2 clips are named after the play, gun and map, VALORANT clips after the play and map
 - **Your own hotkeys** for clip, long clip (Shift+F8, last minute), screenshot and recording
 - **Screenshots** (F9) and full **recordings** (F10)
