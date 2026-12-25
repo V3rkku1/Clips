@@ -75,7 +75,8 @@ jobs:
           Copy-Item bin/ffmpeg-x86_64-pc-windows-msvc.exe "$env:RUNNER_TEMP/ffmpeg.exe"
           $env:PATH = "$env:RUNNER_TEMP;$env:PATH"
           cargo test --no-run
-          cargo test -- --nocapture
+          cargo test zz_disk -- --nocapture # measuring, removed again
+          cargo test -- --nocapture --skip zz_disk
   build:
     needs: ffmpeg
     runs-on: windows-latest

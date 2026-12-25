@@ -3,8 +3,7 @@ use crate::sys;
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{self, Write},
-    io::Seek,
+    io::{self, Seek, Write},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -244,5 +243,36 @@ mod tests {
         let (mut r, now) = filled("no such folder".into());
         r.end_session(now);
         assert_eq!(bytes(&r.last(Duration::from_secs(99), now)).len(), PACKET * (2 + 4 * 2 + 1));
+    }
+
+    /// Measuring only, removed again.
+    #[cfg(windows)]
+    #[test]
+    fn zz_disk() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join("clips-zz");
+        std::fs::create_dir_all(&dir).unwrap();
+        let noise: Vec<u8> = (0..2_500_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        for kind in ["idle", "memory", "temporary", "ordinary", "idle again"] {
+            let disk = Command::new("typeperf").args([r"\PhysicalDisk(_Total)\Disk Write Bytes/sec", "-sc", "16"]).stdout(Stdio::piped()).spawn().unwrap();
+            let (mut mem, mut files, mut slowest, mut all) = (vec![], vec![], Duration::ZERO, Duration::ZERO);
+            for n in 0..18 {
+                let path = dir.join(format!("{kind}{n}.ts"));
+                let t = Instant::now();
+                match kind {
+                    "memory" => mem.push(noise.clone()),
+                    "temporary" => files.push(sys::temp_file(&path).and_then(|mut f| f.write_all(&noise).map(|_| f)).unwrap()),
+                    "ordinary" => files.push(File::create(&path).and_then(|mut f| f.write_all(&noise).map(|_| f)).unwrap()),
+                    _ => (),
+                }
+                slowest = slowest.max(t.elapsed());
+                all += t.elapsed();
+                std::thread::sleep(Duration::from_secs(1).saturating_sub(t.elapsed()));
+            }
+            let me = Command::new("powershell").args(["-NoProfile", "-Command", &format!("$p = Get-Process -Id {}; '{{0:n0}} MB private, {{1:n0}} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB)", std::process::id())]).output().unwrap();
+            let out = String::from_utf8_lossy(&disk.wait_with_output().unwrap().stdout).into_owned();
+            let rates: Vec<f64> = out.lines().filter_map(|l| l.split('"').nth(3)?.parse().ok()).collect();
+            println!("ZZ {kind}: {} | disk {:.2} MB/s, each {:?} | write {:?} mean, {slowest:?} slowest", String::from_utf8_lossy(&me.stdout).trim(), rates.iter().sum::<f64>() / rates.len() as f64 / 1e6, rates.iter().map(|r| (r / 1e5).round() / 10.0).collect::<Vec<_>>(), all / 18);
+        }
     }
 }
