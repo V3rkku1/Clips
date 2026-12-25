@@ -88,7 +88,8 @@ impl App {
     pub fn mark(&self, event: &str, at: Instant) {
         let mut m = self.marks.lock().unwrap();
         m.push_back((at, event.into()));
-        if m.len() > 100 {
+        // A whole evening in one recording. More would not fit in the command that writes them down.
+        if m.len() > 1000 {
             m.pop_front();
         }
     }
@@ -199,9 +200,10 @@ fn clip_last(app: Shared, seconds: f32) {
 /// What the replay strip shows.
 #[tauri::command(async)]
 fn buffer(app: Shared) -> Value {
-    let marks: Vec<_> = app.marks.lock().unwrap().iter().map(|(t, id)| json!({ "ago": t.elapsed().as_secs_f32(), "id": id })).collect();
     let reach = app.reach();
     let ring = app.ring.lock().unwrap();
+    let marks = app.marks.lock().unwrap();
+    let marks: Vec<_> = marks.iter().filter(|(t, _)| t.elapsed() < ring.keep).map(|(t, id)| json!({ "ago": t.elapsed().as_secs_f32(), "id": id })).collect();
     json!({ "seconds": ring.seconds(), "keep": ring.keep.as_secs(), "clip": reach, "marks": marks })
 }
 
