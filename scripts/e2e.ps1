@@ -64,7 +64,7 @@ class Target : Form {
 '@
 $config = "$env:APPDATA\com.v3rkku1.clips"
 New-Item -ItemType Directory -Force $config | Out-Null
-$json = @{ folder = $lib; seconds = 5; fps = 30; height = 720; before = 5; after = 3; sound = $false } | ConvertTo-Json
+$json = @{ folder = $lib; seconds = 5; fps = 30; height = 720; before = 5; after = 3; sound = $false; recordAll = $true; autoCopy = $true; lengths = @{ 'Counter-Strike 2' = 8 } } | ConvertTo-Json
 [IO.File]::WriteAllText("$config\config.json", $json) # Set-Content would add a BOM
 
 function Wait-File($pattern, $seconds) {
@@ -122,6 +122,9 @@ try {
   [Win.Keys]::keybd_event(0x77, 0, 0, 0); [Win.Keys]::keybd_event(0x77, 0, 2, 0)
   $clip = Wait-File '* Clip *.mp4' 10
   "F8 to file: $($watch.ElapsedMilliseconds) ms" | Out-Host
+  Start-Sleep 3
+  $copied = Get-Clipboard -Format FileDropList
+  if ($copied.Name -ne $clip.Name) { throw "On the clipboard: $copied" }
 
   0, 1, 2, 3 | ForEach-Object { Send-Kills $_ deathmatch; Start-Sleep -Milliseconds 300 }
   Start-Sleep 6
@@ -137,6 +140,7 @@ try {
   [Win.Keys]::keybd_event(0x78, 0, 0, 0); [Win.Keys]::keybd_event(0x78, 0, 2, 0)
   Wait-File 'Screenshot on Mirage *.png' 10 | Out-Null
   $g.Kill()
+  $session = Wait-File 'Counter-Strike 2 Recording *.mp4' 20
 
   "--- VALORANT"
   $games += $g = Start-Process $val -ArgumentList feed -PassThru
@@ -188,7 +192,7 @@ try {
   $dropped = "$out\dropped.txt"
   $games += Start-Process $target -ArgumentList "`"$dropped`"" -PassThru
   Start-Sleep 2
-  $x = $r.Left + 224 + 24 + 100; $y = $r.Top + 340 # the middle of the first card, the second is 240 or more to the right
+  $x = $r.Left + 224 + 24 + 360; $y = $r.Top + 340 # the second of three cards in a row, after the recording of the session
   function Drag-Clips($count) {
     Remove-Item $dropped -ErrorAction SilentlyContinue
     & $moveTo $x $y; & $press
@@ -204,22 +208,25 @@ try {
   Drag-Clips 1
   [Win.Keys]::keybd_event(0x11, 0, 0, 0) # Ctrl and a click selects
   & $moveTo $x $y; & $press; & $release
-  & $moveTo ($x + 240) $y; & $press; & $release
+  & $moveTo ($x + 308) $y; & $press; & $release
   [Win.Keys]::keybd_event(0x11, 0, 2, 0)
   Start-Sleep 1
   Drag-Clips 2
   if ($app.HasExited) { throw 'The app closed' }
 
   Start-Sleep 1
-  foreach ($f in $clip, $triple, $double) {
+  foreach ($f in $clip, $triple, $double, $session) {
     $ErrorActionPreference = 'Continue'
     $info = & $ffmpeg -hide_banner -i $f.FullName 2>&1 | Out-String
     $f.FullName.Substring($lib.Length) + "`n" + (($info -split "`n" | Select-String 'Duration|Stream') -join "`n") | Out-Host
     & $ffmpeg -v error -y -ss 2 -i $f.FullName -frames:v 1 "$out\$($f.BaseName).png" 2>&1 | Out-Null
     $ErrorActionPreference = 'Stop'
     if ($info -notmatch '1280x720' -or $info -notmatch 'Audio: aac') { throw "Bad clip: $($f.Name)" }
+    if ($f -eq $clip -and $info -notmatch 'Duration: 00:00:0[89]') { throw 'Not the length for this game' }
+    if ($f -eq $session -and $info -notmatch 'Duration: 00:(00:[2-5]|01:)') { throw 'Not the whole session' }
   }
   if ($double.FullName -notlike '*\VALORANT\Clips\*' -or $triple.FullName -notlike '*\Counter-Strike 2\Clips\*') { throw 'Wrong folder' }
+  if (Get-ChildItem $lib -Recurse -Filter *.ts) { throw 'A recording was not finished' }
   "ALL GOOD"
 } finally {
   $games + $app | Where-Object { -not $_.HasExited } | ForEach-Object { $_.Kill() }

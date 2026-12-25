@@ -70,6 +70,12 @@ impl App {
         map.filter(|_| self.game.lock().unwrap().as_ref().is_some_and(|g| g.name == game))
     }
 
+    /// How far back the clip key goes right now.
+    fn reach(&self) -> u32 {
+        let game = self.game.lock().unwrap().as_ref().map(|g| g.name.clone());
+        self.cfg.read().unwrap().reach(game.as_deref())
+    }
+
     /// "Clip on Mirage", or "Hades Clip" where the map is unknown.
     pub fn title(&self, what: &str) -> String {
         let game = self.game.lock().unwrap().as_ref().map_or("Desktop".into(), |g| g.name.clone());
@@ -145,13 +151,24 @@ fn text(e: impl Into<anyhow::Error>) -> String {
 }
 
 fn clip(app: &App, seconds: f32) {
-    app.emit_saved(&recorder::save_clip(app, seconds, &app.title("Clip")), false);
+    let saved = recorder::save_clip(app, seconds, &app.title("Clip"));
+    app.emit_saved(&saved, false);
+    let copies = app.cfg.read().unwrap().auto_copy;
+    if let Ok(path) = saved
+        && copies
+        && let Err(e) = copy(&[path])
+    {
+        app.error(e);
+    }
 }
 
 fn act(app: &App, action: &str) {
     match action {
-        "clip" => clip(app, app.cfg.read().unwrap().seconds as f32),
-        "long" => clip(app, app.cfg.read().unwrap().long_seconds as f32),
+        "clip" => clip(app, app.reach() as f32),
+        "long" => {
+            let seconds = app.cfg.read().unwrap().long_seconds;
+            clip(app, seconds as f32);
+        }
         "screenshot" => app.emit_saved(&recorder::screenshot(app), false),
         "record" => match recorder::toggle_recording(app) {
             Ok(None) if app.cfg.read().unwrap().sound => app.beep(),
@@ -183,8 +200,9 @@ fn clip_last(app: Shared, seconds: f32) {
 #[tauri::command(async)]
 fn buffer(app: Shared) -> Value {
     let marks: Vec<_> = app.marks.lock().unwrap().iter().map(|(t, id)| json!({ "ago": t.elapsed().as_secs_f32(), "id": id })).collect();
+    let reach = app.reach();
     let ring = app.ring.lock().unwrap();
-    json!({ "seconds": ring.seconds(), "keep": ring.keep.as_secs(), "marks": marks })
+    json!({ "seconds": ring.seconds(), "keep": ring.keep.as_secs(), "clip": reach, "marks": marks })
 }
 
 /// The page has painted its first frame.
@@ -398,8 +416,12 @@ fn drag_items(app: Shared, window: tauri::WebviewWindow, paths: Vec<PathBuf>) ->
 /// Puts the file itself on the clipboard, ready to paste into a chat.
 #[tauri::command(async)]
 fn copy_items(app: Shared, paths: Vec<PathBuf>) -> Reply<()> {
+    copy(&owned_all(&app, &paths)?)
+}
+
+fn copy(paths: &[PathBuf]) -> Reply<()> {
     // No file name can hold a "|".
-    let paths = owned_all(&app, &paths)?.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("|");
+    let paths = paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("|");
     let mut c = Command::new("powershell");
     c.args(["-NoProfile", "-Command", "Set-Clipboard -LiteralPath ($env:CLIPS -split '\\|')"]).env("CLIPS", paths);
     sys::hide_console(&mut c);

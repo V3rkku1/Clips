@@ -22,9 +22,11 @@ const setIcon = (button, name) => button.querySelector('use').setAttribute('href
 let version, config, status, items = [], shown = '', icons = {}, matches = [], page, game = '', current = null, filter = '', sort = 'time', days = 0, picked = null;
 
 let toastTimer;
-/** act: what the button in the message does. */
-function toast(text, act, name = 'Undo') {
-  const [message, button] = $('toast').children;
+/** act: what the button in the message does. i: the clip it is about, shown next to it. */
+function toast(text, act, name = 'Undo', i = null) {
+  const [message, button] = $('toast').querySelectorAll('[role=status], button');
+  $('toast').querySelector('.thumb')?.remove();
+  if (i) $('toast').prepend(el('span', { className: 'thumb' }, picture(i)));
   message.textContent = text;
   button.textContent = name;
   button.hidden = !act;
@@ -80,10 +82,11 @@ page = HOME;
 async function refresh() {
   const [list, known, free] = await Promise.all([call('list_items'), invoke('games').catch(() => null), invoke('disk_free').catch(() => null)]);
   // Coming back to the window usually changes nothing: keep the page as it is.
-  const same = JSON.stringify([list, config.favorites, known]);
+  const same = JSON.stringify([list, config.favorites, known, since, watched.size]);
   if (same === shown) return;
   shown = same;
   items = list;
+  if (!items.some(isNew)) seeAll();
   ({ icons, matches } = known ?? { icons, matches });
   if (picked) picked = picked.filter(p => items.some(i => i.path === p));
   renderNav();
@@ -106,7 +109,7 @@ function gameIcon(name) {
 
 function renderNav() {
   const entry = (on, props, ...inner) => {
-    const b = el('button', props, ...inner);
+    const b = el('button', { title: inner.find(x => typeof x === 'string') ?? '', ...props }, ...inner);
     if (on) b.setAttribute('aria-current', 'page');
     return b;
   };
@@ -223,7 +226,7 @@ function preview(button, thumb, i) {
 function card(i, list) {
   const t = tag(i), order = picked?.indexOf(i.path);
   const thumb = el('div', { className: 'thumb' }, picture(i), isImage(i) ? null : el('span', { className: 'long', textContent: time(i.seconds) }));
-  const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey ? pick(i) : morph(i.path, () => openViewer(i, list)) }, thumb,
+  const b = el('button', { className: 'clip', title: i.name, onclick: e => picked || e.ctrlKey || e.shiftKey ? pick(i, e.shiftKey) : morph(i.path, () => openViewer(i, list)) }, thumb,
     t && el('span', { className: 'tag', textContent: t }),
     isNew(i) ? el('span', { className: 'new', textContent: 'New' }) : null,
     el('span', { className: 'about' }, !game && page !== HOME && icons[i.game] ? gameIcon(i.game) : null, el('b', { textContent: plain(i) || label(i) }),
@@ -261,10 +264,16 @@ const ISO = new Intl.DateTimeFormat('sv'), isoDay = ms => ISO.format(ms);
 const LONG = ['en', undefined].map(l => new Intl.DateTimeFormat(l, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
 const about = i => `${i.about ??= [i.name, i.game, i.kind, tag(i), isoDay(i.time), ...LONG.map(f => f.format(i.time))].join(' ').toLowerCase()} ${day(i.time).toLowerCase()}`;
 
-/** Clips made since the last time the window was opened. */
-const since = +(localStorage.visit ?? Date.now()), watched = new Set();
-localStorage.visit = Date.now();
-const isNew = i => i.time > since && !watched.has(i.path);
+/** Clips stay new until they are watched or marked as seen, also when the window closes. Known by their time, which a new name does not change. */
+let since = +(localStorage.visit ??= Date.now());
+const watched = new Set(JSON.parse(localStorage.watched ?? '[]'));
+const isNew = i => !isImage(i) && i.time > since && !watched.has(i.time);
+const see = i => { watched.add(i.time); localStorage.watched = JSON.stringify([...watched]); };
+const seeAll = () => {
+  localStorage.visit = since = Math.max(since, Math.min(items[0]?.time ?? 0, Date.now()));
+  watched.clear();
+  localStorage.watched = '[]';
+};
 
 const cardSize = px => $('view').style.setProperty('--card', `${px}px`);
 cardSize(localStorage.card ?? 240);
@@ -361,6 +370,15 @@ function sessionCard(s) {
     s.matches.length ? el('div', { className: 'results' }, ...s.matches.map(result)) : null,
     cards.length ? el('div', { className: 'strip' }, ...cards) : null);
 }
+/** What came since you last looked, to be sorted out one by one. */
+function freshCard() {
+  const list = items.filter(isNew).reverse();
+  return list.length < 2 ? null : el('section', { className: 'fresh' },
+    el('div', { className: 'stack' }, ...list.slice(-3).map(i => el('span', { className: 'thumb' }, picture(i)))),
+    el('h2', {}, many(list.length, 'new clip'), el('small', { textContent: 'Watch them in a row, keep the good ones, delete the rest' })),
+    el('button', { className: 'primary', textContent: 'Review', onclick: () => { reviewing = true; openViewer(list[0], list); } }),
+    el('button', { className: 'icon', title: 'Mark all as seen', ariaLabel: 'Mark all as seen', onclick: () => { seeAll(); renderHome(); } }, icon('x')));
+}
 function renderHome() {
   seen.disconnect();
   more.disconnect();
@@ -374,7 +392,7 @@ function renderHome() {
     out.push(sessionCard(s));
     left -= 5;
   }
-  $('view').replaceChildren(el('div', { className: 'home' }, ...out), end);
+  $('view').replaceChildren(freshCard() ?? '', el('div', { className: 'home' }, ...out), end);
   if (out.length < all.length) more.observe(end);
 }
 
@@ -423,10 +441,14 @@ function renderStats() {
 
 // ---------- Picking several clips ----------
 
-function pick(i) {
+const pickable = () => visible().filter(i => !isImage(i)).map(i => i.path);
+/** upTo: also everything between the last one picked and this one. */
+function pick(i, upTo) {
   if (isImage(i)) return;
   picked ??= [];
-  picked = picked.includes(i.path) ? picked.filter(p => p !== i.path) : [...picked, i.path];
+  const all = upTo ? pickable() : [], from = all.indexOf(picked.at(-1)), to = all.indexOf(i.path);
+  if (from >= 0 && to >= 0) picked = [...new Set([...picked, ...(from < to ? all.slice(from, to + 1) : all.slice(to, from + 1).reverse())])];
+  else picked = picked.includes(i.path) ? picked.filter(p => p !== i.path) : [...picked, i.path];
   if (page.test) renderLibrary(); else go(PAGES[0], '', picked); // from Home: more to choose from there
   renderPicked();
 }
@@ -457,6 +479,7 @@ function renderPicked() {
 }
 const unpick = () => { picked = null; renderLibrary(); renderPicked(); };
 $('picked-cancel').onclick = unpick;
+$('picked-all').onclick = () => { picked = pickable(); renderLibrary(); renderPicked(); };
 $('picked-album').onclick = e => albumMenu(e, items.filter(i => picked.includes(i.path)));
 $('picked-copy').onclick = () => copyAll(picked);
 $('picked-delete').onclick = async () => {
@@ -563,27 +586,29 @@ let video = null;
 const range = { start: 0, end: 0 };
 
 /** What "next" goes through when it is not the page behind the player. running: plays on by itself. */
-let playlist = null, running = false;
+let playlist = null, running = false, reviewing = false;
 
 function openViewer(i, through = playlist) {
   playlist = through?.some(x => x.path === i.path) ? through : null;
   running &&= !!playlist;
+  reviewing &&= !!playlist;
   current = i;
-  watched.add(i.path);
+  see(i);
   const isVideo = !isImage(i);
   $('viewer').classList.toggle('image', !isVideo);
+  $('viewer').classList.toggle('review', reviewing);
   $('v-name').value = label(i);
   $('v-info').textContent = [i.game, new Date(i.time).toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' }), bytes(i.size)].join(' · ');
   $('v-close').lastElementChild.textContent = game || page.name;
   // What comes after this one, then what came before.
   const list = visible(), at = list.findIndex(x => x.path === i.path);
-  const s = sessions().find(s => s.clips.some(x => x.path === i.path)) ?? { clips: [], matches: [] }, played = s.clips.length > 1 ? s.clips : [];
+  const s = reviewing ? { clips: playlist, matches: [] } : sessions().find(s => s.clips.some(x => x.path === i.path)) ?? { clips: [], matches: [] }, played = reviewing || s.clips.length > 1 ? s.clips : [];
   const rest = [...list.slice(at + 1), ...list.slice(0, Math.max(at, 0))].filter(x => !played.includes(x)).slice(0, 40);
   const next = x => el('button', { className: 'next', title: x.name, ariaCurrent: String(x.path === i.path), onclick: () => openViewer(x) },
       el('span', { className: 'thumb' }, picture(x), isImage(x) ? null : el('span', { className: 'long', textContent: time(x.seconds) }), tag(x) ? el('span', { className: 'tag', textContent: tag(x) }) : null),
-      el('span', {}, el('b', { textContent: plain(x) || label(x) }), played.includes(x) ? null : el('small', { textContent: x.game }), el('small', { textContent: ago(x.time) })));
+      el('span', {}, el('b', { textContent: plain(x) || label(x) }), played.includes(x) && !reviewing ? null : el('small', { textContent: x.game }), el('small', { textContent: ago(x.time) })));
   $('v-more').replaceChildren(
-    ...(played.length + s.matches.length ? [el('div', { className: 'who' }, gameIcon(s.game), el('h2', {}, s.game, el('small', { textContent: when(s) }))), ...s.matches.map(result), ...played.map(next)] : []),
+    ...(played.length + s.matches.length ? [el('div', { className: 'who' }, reviewing ? null : gameIcon(s.game), el('h2', {}, reviewing ? 'New clips' : s.game, el('small', { textContent: reviewing ? `${played.findIndex(x => x.path === i.path) + 1} of ${played.length}` : when(s) }))), ...s.matches.map(result), ...played.map(next)] : []),
     ...(rest.length ? [el('h2', { textContent: 'More clips' }), ...rest.map(next)] : []));
   document.querySelector('.v-side').scrollTop = 0;
   $('v-more').querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' });
@@ -622,6 +647,7 @@ function openViewer(i, through = playlist) {
   }
   // Not modal: the sidebar and the title bar stay in use.
   if (!$('viewer').open) $('viewer').show();
+  paintRail();
   glow();
   $('player').focus();
   document.querySelector('.v-main').scrollTop = 0;
@@ -790,6 +816,15 @@ $('v-volume').value = localStorage.volume ?? 1;
 $('v-volume').oninput = e => { video.volume = localStorage.volume = e.target.value; if (quiet) $('v-mute').click(); paint(e.target); };
 $('v-fit').onclick = e => e.currentTarget.classList.toggle('on', $('stage').classList.toggle('fill'));
 $('v-full').onclick = fullScreen;
+/** Theater: the clip gets the room of the list, and the sidebar only shows its icons. */
+function paintRail() {
+  document.body.classList.toggle('rail', !!(localStorage.rail || localStorage.wide && $('viewer').open));
+  $('viewer').classList.toggle('wide', !!localStorage.wide);
+  $('v-wide').classList.toggle('on', !!localStorage.wide);
+}
+$('v-wide').onclick = () => { localStorage.wide = localStorage.wide ? '' : 1; paintRail(); };
+$('rail').onclick = () => { localStorage.rail = localStorage.rail ? '' : 1; paintRail(); };
+paintRail();
 const drawAuto = () => { $('v-auto').classList.toggle('on', !!localStorage.next); $('v-auto').ariaPressed = String(!!localStorage.next); };
 $('v-auto').onclick = () => { localStorage.next = localStorage.next ? '' : 1; drawAuto(); };
 drawAuto();
@@ -803,11 +838,19 @@ const neighbor = step => { const list = playlist ?? visible(); return list[list.
 const move = step => { const next = neighbor(step); if (next) openViewer(next); };
 $('v-prev').onclick = () => move(-1);
 $('v-next').onclick = () => move(1);
+$('v-keep').onclick = () => { if (neighbor(1)) move(1); else { leave(); toast('That was the last new clip'); } };
 // The video keeps the file open on Windows: let go of it before the file moves.
-const release = () => { if (document.fullscreenElement) document.exitFullscreen(); for (const a of mix?.players ?? []) { a.pause(); a.removeAttribute('src'); } mix = null; if (video) { video.pause(); video.removeAttribute('src'); video.load(); video = null; } };
+const release = () => { for (const a of mix?.players ?? []) { a.pause(); a.removeAttribute('src'); } mix = null; if (video) { video.pause(); video.removeAttribute('src'); video.load(); video = null; } };
 $('v-delete').onclick = async () => {
+  const gone = current, next = neighbor(1) ?? (reviewing ? null : neighbor(-1));
+  $('v-delete').disabled = true; // a second press would hit the same file
   release();
-  try { await remove(current); } finally { $('viewer').close(); }
+  try {
+    await remove(gone);
+    playlist = playlist?.filter(i => i.path !== gone.path) ?? null;
+    await refresh();
+    if (next) openViewer(next); else $('viewer').close();
+  } catch { openViewer(gone); } finally { $('v-delete').disabled = false; }
 };
 $('v-name').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } };
 $('v-name').onchange = async () => {
@@ -841,7 +884,7 @@ $('v-export').onclick = async () => {
     exportKind();
   }
 };
-$('viewer').onclose = () => { release(); playlist = null; running = false; glow(); $('stage').replaceChildren(); refresh(); };
+$('viewer').onclose = () => { release(); if (document.fullscreenElement) document.exitFullscreen(); playlist = null; running = reviewing = false; paintRail(); glow(); $('stage').replaceChildren(); refresh(); };
 /** Arrow keys walk over the cards. */
 function browse(e) {
   const way = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -2, ArrowDown: 2 }[e.key];
@@ -859,6 +902,8 @@ function browse(e) {
 }
 document.onkeydown = e => {
   if (e.key === 'f' && e.ctrlKey || e.key === '/' && !e.target.matches('input, textarea')) { e.preventDefault(); $('search').select(); return; }
+  if (e.key === 'b' && e.ctrlKey) { e.preventDefault(); return $('rail').click(); }
+  if (e.key === 'a' && e.ctrlKey && !$('viewer').open && page.test && !e.target.matches('input')) { e.preventDefault(); return $('picked-all').click(); }
   if (!$('viewer').open && !$('menu').matches(':popover-open')) return browse(e);
   if (!$('viewer').open || $('menu').matches(':popover-open') || e.target.matches('#v-name, #v-text, #search, select')) return;
   if (e.key === 'Escape') return document.fullscreenElement ? document.exitFullscreen() : leave();
@@ -869,7 +914,9 @@ document.onkeydown = e => {
   if (way) { e.preventDefault(); move(way); }
   else if (size != null) zoom(view.z * size);
   else if (e.key === 'f') fullScreen();
+  else if (e.key === 't') $('v-wide').click();
   else if (e.key === 's') $('v-fav').click();
+  else if (e.key === 'Enter' && reviewing && !e.target.matches('button')) $('v-keep').click();
   else if (e.key === 'Delete') $('v-delete').click();
   else if (!video) return;
   else if (e.key === ' ' && !e.target.matches('button')) { e.preventDefault(); playPause(); }
@@ -921,7 +968,7 @@ function estimate() {
   const rate = (config.hevc ? .7 : 1) * (config.height || status.height || 1080) ** 2 * 16 / 9 * 60 * (config.fps / 60) ** .7 * [.08, .16, .25][config.quality];
   const seconds = Math.max(config.seconds, config.hotkeys.long ? config.longSeconds : 0, config.cs2On || config.valorantOn || config.lolOn ? config.before + config.after + 60 : 0);
   const size = rate / 8 * seconds;
-  out.textContent = `A ${span(config.seconds)} clip is about ${bytes(rate / 8 * config.seconds)}. The buffer uses about ${bytes(size)} of ${size > 2 ** 30 ? 'disk space' : 'memory'}.`;
+  out.textContent = `A ${span(config.seconds)} clip is about ${bytes(rate / 8 * config.seconds)}, an hour of recording ${bytes(rate / 8 * 3600)}. The buffer uses about ${bytes(size)} of ${size > 2 ** 30 ? 'disk space' : 'memory'}.`;
 }
 
 const chips = (key, names) => el('div', { className: 'chips' }, ...names.map(n => el('label', {},
@@ -957,14 +1004,14 @@ paintAccent();
 const paintTools = () => document.body.classList.toggle('simple', !localStorage.edit);
 paintTools();
 
-const TABS = { Capture: ['Clips', 'Picture'], Hotkeys: ['Hotkeys', 'In the app'], Sound: ['Sound'], 'Auto clips': ['Auto clips'], Games: ['Games'], General: ['General'] };
+const TABS = { Capture: ['library', 'Clips', 'Picture'], Hotkeys: ['text', 'Hotkeys', 'In the app'], Sound: ['sound', 'Sound'], 'Auto clips': ['flag', 'Auto clips'], Games: ['game', 'Games', 'Clip length in each game'], General: ['gear', 'General'] };
 let tab = 'Capture';
 
 async function renderSettings() {
   const v = $('view'), group = (...rows) => el('div', { className: 'group' }, ...rows), title = t => el('h2', { textContent: t });
   const top = v.scrollTop;
   const length = (label, key) => slider(label, Math.max(0, LENGTHS.findLastIndex(s => s <= config[key])), [0, LENGTHS.length - 1, 1], i => span(LENGTHS[i]), i => { set({ [key]: LENGTHS[i] }); estimate(); });
-  const audio = el('div', { className: 'group' }), games = el('div', { className: 'group' });
+  const audio = el('div', { className: 'group' }), games = el('div', { className: 'group' }), lengths = el('div', { className: 'group' });
 
   const page = el('div', { className: 'settings' },
     title('Clips'),
@@ -972,6 +1019,7 @@ async function renderSettings() {
       switchRow('Instant replay', 'enabled', 'Keeps the last moments ready to save'),
       row('Clip length', length('Clip length', 'seconds'), 'How far back the clip key reaches'),
       row('Long clip length', length('Long clip length', 'longSeconds'), 'For the second key, when the whole round was good'),
+      switchRow('Record whole sessions', 'recordAll', 'From the start of a game until it closes, next to your clips. Takes a lot of disk space.'),
       row('Resolution', segment('Resolution', 'height', [[0, 'Match game'], [420, '420p'], [720, '720p'], [1080, '1080p'], [1440, '1440p'], [2160, '4K']])),
       row('Frame rate', segment('Frame rate', 'fps', [[15, '15'], [30, '30'], [60, '60'], [90, '90'], [120, '120']])),
       row('Quality', segment('Quality', 'quality', [[0, 'Smaller'], [1, 'Standard'], [2, 'Best']])),
@@ -1014,10 +1062,11 @@ async function renderSettings() {
     group(hotkey('clip', 'Save clip'), hotkey('long', 'Save long clip'), hotkey('screenshot', 'Screenshot'), hotkey('record', 'Start or stop recording'), hotkey('bookmark', 'Bookmark a moment')),
     el('p', { className: 'note', textContent: 'Click a key, then press the new one, alone or with Ctrl, Alt or Shift. Backspace removes it, Esc cancels.' }),
     title('In the app'),
-    group(...[['Search', 'Ctrl F'], ['Walk over the clips', '← → ↑ ↓'], ['Favorite', 'S'], ['Play or pause', 'Space'], ['5 seconds back or forward', '← →'], ['One frame back or forward', ', .'], ['Next kill or bookmark', 'N'], ['Full screen', 'F'], ['Zoom', '+ − 0'], ['Mute', 'M'], ['Previous or next clip', 'PgUp PgDn'], ['Delete', 'Del']]
+    group(...[['Search', 'Ctrl F'], ['Walk over the clips', '← → ↑ ↓'], ['Favorite', 'S'], ['Play or pause', 'Space'], ['5 seconds back or forward', '← →'], ['One frame back or forward', ', .'], ['Next kill or bookmark', 'N'], ['Full screen', 'F'], ['Zoom', '+ − 0'], ['Mute', 'M'], ['Theater', 'T'], ['Previous or next clip', 'PgUp PgDn'], ['Keep a new clip and go on', 'Enter'], ['Delete', 'Del'], ['Select all', 'Ctrl A'], ['Small sidebar', 'Ctrl B']]
       .map(([text, keys]) => row(text, el('span', { className: 'keys' }, ...keys.split(' ').map(k => el('kbd', { textContent: k }))), null))),
 
     title('Games'), games,
+    title('Clip length in each game'), lengths,
 
     title('General'),
     group(
@@ -1038,6 +1087,7 @@ async function renderSettings() {
         set({ maxDays: n });
         if (old) toast(`${old} ${old === 1 ? 'clip is' : 'clips are'} older than that and will move to the Recycle Bin after your next clip.`);
       } }, ...[[0, 'Never'], [7, 'After 7 days'], [30, 'After 30 days'], [90, 'After 90 days'], [365, 'After a year']].map(([value, text]) => el('option', { value, textContent: text, selected: config.maxDays === value }))), 'Clips and recordings, to the Recycle Bin. Never favorites or screenshots.'),
+      switchRow('Copy new clips', 'autoCopy', 'After your clip key, Ctrl+V puts the clip into a chat or your editor. Replaces what you copied before.'),
       switchRow('Sound when a clip is saved', 'sound', null, true),
       ...(config.sound ? [
         switchRow('Sound for auto clips', 'autoSound', 'Off: only when you press a key'),
@@ -1071,7 +1121,7 @@ async function renderSettings() {
     if (e.matches('h2')) section = e.textContent;
     if (section) e.hidden = !TABS[tab].includes(section);
   }
-  v.replaceChildren(el('div', { className: 'settings-page' }, el('div', { className: 'tabs', role: 'tablist' }, ...Object.keys(TABS).map(t => el('button', { role: 'tab', textContent: t, ariaSelected: String(t === tab), onclick: () => { tab = t; v.scrollTop = 0; renderSettings(); } }))), page));
+  v.replaceChildren(el('div', { className: 'settings-page' }, el('div', { className: 'tabs', role: 'tablist' }, ...Object.keys(TABS).map(t => el('button', { role: 'tab', ariaSelected: String(t === tab), onclick: () => { tab = t; v.scrollTop = 0; renderSettings(); } }, icon(TABS[t][0]), t))), page));
   v.scrollTop = top;
   estimate();
 
@@ -1110,6 +1160,12 @@ async function renderSettings() {
         set({ games: { ...config.games, [p.exe]: p.name } });
         renderSettings();
       } }, el('option', { textContent: 'Choose…', disabled: true, selected: true }), ...others.map(p => el('option', { value: p.exe, textContent: p.name })))));
+    const known = [...new Set([...items.map(i => i.game), ...Object.keys(icons), ...Object.values(config.games), ...Object.keys(config.lengths)])].filter(g => g !== 'Desktop').sort();
+    lengths.replaceChildren(...known.length ? known.map(g => row(el('span', { className: 'named' }, gameIcon(g), g), el('select', { ariaLabel: `Clip length in ${g}`, onchange: e => {
+      const { [g]: _, ...rest } = config.lengths;
+      set({ lengths: e.target.value ? { ...rest, [g]: +e.target.value } : rest });
+    } }, ...[['', `Standard, ${span(config.seconds)}`], ...LENGTHS.map(s => [s, span(s)]), [0, 'Do not record']].map(([value, text]) => el('option', { value, textContent: text, selected: String(config.lengths[g] ?? '') === String(value) })))))
+      : [row('Your games show up here after the first clip', '')]);
   };
   const loadDevices = async () => { devices = await call('devices'); drawDevices(devices); };
   drawDevices(devices);
@@ -1129,7 +1185,6 @@ function renderStatus() {
   $('live-text').textContent = s.error ?? (s.buffering ? ENCODERS[s.encoder] ?? s.encoder : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
   $('live-key').textContent = config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Set key';
   $('tape').disabled = !s.buffering;
-  $('tape').ariaLabel = `Clip the last ${span(config.seconds)}`;
   for (const what of ['screenshot', 'bookmark']) document.querySelector(`[data-capture=${what}]`).disabled = !s.buffering;
   $('rec').disabled = !s.buffering && !s.recording;
   renderTape();
@@ -1141,8 +1196,10 @@ let tape = { seconds: 0, keep: 60 };
 async function renderTape() {
   if (!status.buffering || document.hidden) return;
   tape = await invoke('buffer');
-  const { seconds, keep, marks } = tape, at = s => `${s / keep * 100}%`;
+  const { seconds, keep, clip, marks } = tape, at = s => `${s / keep * 100}%`;
   $('fill').style.width = at(Math.min(seconds, keep));
+  $('reach').style.width = at(Math.min(seconds, clip)); // what the clip key would save
+  $('tape').ariaLabel = `Clip the last ${span(clip)}`;
   const every = [5, 10, 15, 30, 60, 120].find(s => keep / s <= 6) ?? 300;
   $('ticks').replaceChildren(...Array.from({ length: Math.ceil(keep / every) - 1 }, (_, n) => (n + 1) * every)
     .filter(s => s < seconds).map(s => el('i', { style: `right:${at(s)}` })));
@@ -1174,7 +1231,7 @@ listen('status', e => { status = e.payload; renderStatus(); });
 listen('saved', async e => {
   const name = e.payload.split(/[\\/]/).pop().replace(/\.\w+$/, '');
   if (!$('viewer').open) await refresh();
-  toast(`Saved: ${label({ name })}`, async () => { await refresh(); const i = items.find(i => i.path === e.payload); if (i) openViewer(i); }, 'Watch');
+  toast(`Saved: ${label({ name })}`, async () => { await refresh(); const i = items.find(i => i.path === e.payload); if (i) openViewer(i); }, 'Watch', items.find(i => i.path === e.payload));
 });
 listen('match', () => { if (!$('viewer').open) refresh(); });
 listen('problem', e => toast(e.payload));

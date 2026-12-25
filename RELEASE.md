@@ -8,6 +8,17 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.14**
+- Review: Home shows how many clips are new. Go through them one by one: Enter keeps a clip, Del deletes it. A clip stays new until you have watched it
+- Clip length for each game, or "Do not record" (Settings > Games)
+- Record whole sessions, from the start of a game until it closes. Off at first, because it takes a lot of disk space (Settings > Capture)
+- Copy new clips: after F8, Ctrl+V puts the clip into a chat. Off at first (Settings > General)
+- A recording is no longer lost when the PC turns off, and it stops in time when the disk gets full
+- Theater mode in the player (T) and a small sidebar (Ctrl+B)
+- Select everything (Ctrl+A), or all clips in between (Shift and a click)
+- The replay strip shows how much F8 saves
+- Delete in the player goes on with the next clip
+
 **New in 0.13**
 - Home: every time you played is one card, with the clips side by side. "Play all" runs through them
 - The player lists the clips of that session as a playlist, with the results of the matches

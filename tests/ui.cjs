@@ -24,11 +24,11 @@ function mock() {
     { ...item('Screenshot 2026-12-10 20-00-00', 'Hades', 'Screenshots', noon - 12 * 24 * hour, null, 1), path: 'C:\\V\\Hades\\Screenshots\\s.png' },
   ];
   let bin = [];
-  const config = { folder: 'C:\\V', enabled: true, desktop: false, seconds: 15, longSeconds: 60, fps: 60, height: 0, hevc: false, quality: 1, stretch: true, aspect: 'auto', cursor: false, allAudio: false, gameVolume: 1, apps: {}, mic: false, micDevice: '', micVolume: 1, before: 10, after: 4, arcade: false, cs2On: true, cs2: ['double'], valorantOn: true, valorant: ['double'], lolOn: true, lol: ['triple'], hotkeys: { clip: 'F8', long: 'Shift+F8', screenshot: 'F9', record: 'F10', bookmark: 'Ctrl+F8' }, games: {}, sound: true, autoSound: true, soundName: '', popup: true, maxGb: 0, maxDays: 0, autostart: false, favorites: [] };
+  const config = { folder: 'C:\\V', enabled: true, desktop: false, seconds: 15, longSeconds: 60, fps: 60, height: 0, hevc: false, quality: 1, stretch: true, aspect: 'auto', cursor: false, allAudio: false, gameVolume: 1, apps: {}, mic: false, micDevice: '', micVolume: 1, before: 10, after: 4, arcade: false, cs2On: true, cs2: ['double'], valorantOn: true, valorant: ['double'], lolOn: true, lol: ['triple'], hotkeys: { clip: 'F8', long: 'Shift+F8', screenshot: 'F9', record: 'F10', bookmark: 'Ctrl+F8' }, games: {}, lengths: {}, recordAll: false, autoCopy: false, sound: true, autoSound: true, soundName: '', popup: true, maxGb: 0, maxDays: 0, autostart: false, favorites: [] };
   const answers = {
     state: () => ({ version: '1.0.0', config: structuredClone(config), status: { game: 'Counter-Strike 2', buffering: true, encoder: 'h264_nvenc', gpu: true, height: 1440, recording: false, error: null } }),
     list_items: () => structuredClone(db),
-    buffer: () => ({ seconds: 47, keep: 60, marks: [{ ago: 22, id: 'kill' }, { ago: 22, id: 'triple' }, { ago: 5, id: 'death' }] }),
+    buffer: () => ({ seconds: 47, keep: 60, clip: 15, marks: [{ ago: 22, id: 'kill' }, { ago: 22, id: 'triple' }, { ago: 5, id: 'death' }] }),
     thumbnail: a => `pic-${db.findIndex(i => i.path === a.path)}`,
     filmstrip: () => 'pic-9',
     details: () => ({ tracks: ['Game', 'Discord'], moments: [[13, 'kill'], [11, 'kill'], [11, 'double'], [2, 'death']] }),
@@ -301,6 +301,84 @@ test('home: one card for each time you played, with the results', async () => {
   // A game in the sidebar leads to its clips.
   await p.locator('#games button', { hasText: 'Counter-Strike 2' }).click();
   assert.equal(await cards(), 8);
+});
+
+test('review: keep or delete new clips one after the other', async () => {
+  await open({ home: true });
+  await p.evaluate(() => { db.unshift({ ...db[0], name: 'Quad Kill', path: 'C:\\V\\q.mp4', time: db[0].time + 500 }); return refresh(); });
+  assert.match(await p.textContent('.fresh h2'), /^3 new clips/);
+  await shot('fresh');
+  await button('Review').click();
+  const name = () => p.inputValue('#v-name');
+  await until(name, 'Triple Kill', 'the oldest first');
+  assert.equal(await p.textContent('.v-side .who'), 'New clips1 of 3');
+  await shot('review');
+  await p.keyboard.press('Enter');
+  await until(name, 'Ace with M4A1-S on Mirage');
+  await p.keyboard.press('Delete');
+  await until(name, 'Quad Kill');
+  assert.match((await last('delete_item')).path, /Ace/);
+  assert.equal(await p.textContent('.v-side .who'), 'New clips2 of 2');
+  await button('Keep').click();
+  await until(() => p.locator('#viewer[open]').count(), 0);
+  await until(() => p.locator('.fresh, .new').count(), 0, 'nothing is new any more');
+  assert.equal(await p.evaluate(() => +localStorage.visit === db[0].time), true, 'also not after the window was closed');
+});
+
+test('new clips stay new until they are seen', async () => {
+  await p.reload();
+  await p.locator('.fresh').waitFor();
+  await button('Mark all as seen').click();
+  assert.equal(await p.locator('.fresh, .new').count(), 0);
+});
+
+test('delete in the player goes on with the next clip', async () => {
+  await watch(1);
+  await p.keyboard.press('Delete');
+  await until(() => p.inputValue('#v-name'), 'Clip #funny on Dust 2');
+  await until(() => p.evaluate(() => video?.readyState > 1), true);
+  assert.equal(await button('Keep').isVisible(), false);
+});
+
+test('selects everything, or all in between', async () => {
+  const picked = () => p.textContent('#picked-count');
+  await p.locator('.clip').nth(1).click({ modifiers: ['Control'] });
+  await p.locator('.clip').nth(3).click({ modifiers: ['Shift'] });
+  assert.equal(await picked(), '3 selected');
+  await button('Cancel').click();
+  await p.keyboard.press('Control+a');
+  assert.equal(await picked(), '6 selected');
+});
+
+test('theater and the small sidebar', async () => {
+  const wide = () => p.evaluate(() => document.getElementById('stage').clientWidth);
+  await watch(0);
+  const before = await wide();
+  await p.keyboard.press('t');
+  assert.ok(await wide() > before + 200, 'more room');
+  await shot('theater');
+  await p.keyboard.press('Escape');
+  await until(() => p.evaluate(() => document.querySelector('aside').offsetWidth), 224);
+  await p.keyboard.press('Control+b');
+  assert.equal(await p.evaluate(() => document.querySelector('aside').offsetWidth), 64);
+  await p.locator('nav button').first().click();
+  await shot('rail');
+  await p.getByRole('button', { name: 'VALORANT' }).first().click();
+  assert.match(await p.textContent('h1'), /^VALORANT/);
+});
+
+test('one game can have its own clip length', async () => {
+  await p.click('#settings');
+  await p.getByRole('tab', { name: 'Games' }).click();
+  await p.getByLabel('Clip length in Hades').click();
+  await shot('choice');
+  await p.keyboard.press('Escape');
+  await p.getByLabel('Clip length in Hades').selectOption('30');
+  await until(async () => (await last('set_config'))?.config.lengths.Hades, 30);
+  await p.getByLabel('Clip length in VALORANT').selectOption('0');
+  await until(async () => JSON.stringify((await last('set_config')).config.lengths), '{"Hades":30,"VALORANT":0}');
+  await p.getByLabel('Clip length in Hades').selectOption('');
+  await until(async () => JSON.stringify((await last('set_config')).config.lengths), '{"VALORANT":0}');
 });
 
 test('editing tools: trim, formats, sound, replace', async () => {

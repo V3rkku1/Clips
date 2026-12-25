@@ -340,14 +340,17 @@ pub fn supervise(app: Arc<App>) {
     let mut retry_at = Instant::now();
     let mut error = None;
     let mut seen = Instant::now();
+    let mut begun = None;
+    recover(&app);
 
     loop {
-        let cfg = app.cfg.read().unwrap().clone();
+        let mut cfg = app.cfg.read().unwrap().clone();
         let previous = app.game.lock().unwrap().clone();
-        let game = sys::detect(&cfg, previous.as_ref());
+        let game = sys::detect(&cfg, previous.as_ref().filter(|g| cfg.reach(Some(&g.name)) > 0));
+        cfg.seconds = cfg.reach(game.as_ref().map(|g| g.name.as_str()));
         if game.as_ref().map(|g| g.pid) != previous.as_ref().map(|g| g.pid) {
             session.take().into_iter().for_each(Session::stop);
-            finish_recording(&app);
+            finish_later(&app);
             app.ring.lock().unwrap().clear();
             *app.game.lock().unwrap() = game.clone();
             if let Some(g) = &game
@@ -426,7 +429,9 @@ pub fn supervise(app: Arc<App>) {
                 let list = encoders(w.src.vendor, w.hevc);
                 let new_shape = (w.w, w.h, w.fps, w.bitrate, list[encoder].name.starts_with("hevc"), w.tracks.clone());
                 if shape.replace(new_shape.clone()).is_some_and(|s| s != new_shape) {
-                    finish_recording(&app);
+                    if finish_later(&app) {
+                        begun = None; // goes on in a new file
+                    }
                     app.ring.lock().unwrap().clear();
                 }
                 app.ring.lock().unwrap().tracks = w.tracks.clone();
@@ -462,6 +467,24 @@ pub fn supervise(app: Arc<App>) {
             s.gpu = enc.is_some_and(|e| e.1);
             s.error = error.clone();
         });
+
+        // Whole sessions start once for each game: stopped by hand they stay stopped.
+        let pid = game.as_ref().map(|g| g.pid);
+        if cfg.record_all && live.is_some() && pid.is_some() && begun != pid {
+            begun = pid;
+            let free = app.recording.lock().unwrap().is_none();
+            if free && let Err(e) = toggle_recording(&app) {
+                app.error(format!("{e:#}"));
+            }
+        }
+        // The finished file is written next to the raw one, so both have to fit.
+        let raw = app.recording.lock().unwrap().as_ref().and_then(|p| p.metadata().ok()).map(|m| m.len());
+        if let Some(size) = raw
+            && sys::disk_free(&cfg.folder).is_some_and(|free| free < size + 1_000_000_000)
+            && finish_later(&app)
+        {
+            app.error("Recording stopped, the disk is almost full".into());
+        }
         thread::sleep(Duration::from_secs(1));
     }
 }
@@ -547,10 +570,37 @@ pub fn toggle_recording(app: &App) -> Result<Option<PathBuf>> {
 }
 
 pub fn finish_recording(app: &App) -> Option<Result<PathBuf>> {
+    stop_recording(app).map(|raw| convert(app, raw))
+}
+
+/// The same without waiting: a long recording takes minutes, and the replay has to go on.
+fn finish_later(app: &Arc<App>) -> bool {
+    let (raw, app) = (stop_recording(app), app.clone());
+    raw.map(|raw| thread::spawn(move || convert(&app, raw))).is_some()
+}
+
+/// The raw file, what the finished one has to say about itself, and whether everything was written.
+type Raw = (PathBuf, Vec<String>, std::io::Result<()>);
+
+fn stop_recording(app: &App) -> Option<Raw> {
     let ts = app.recording.lock().unwrap().take()?;
     let written = app.ring.lock().unwrap().stop_recording();
     let labels = labels(app, f32::MAX);
     app.set_status(|s| s.recording = false);
+    Some((ts, labels, written))
+}
+
+/// Recordings that were not finished, because the PC was turned off for one.
+fn recover(app: &Arc<App>) {
+    let left = library::raw_recordings(&app.cfg.read().unwrap().folder);
+    if !left.is_empty() {
+        let app = app.clone();
+        // shortcut: the kills on the timeline are lost, write them next to the raw file if that matters.
+        thread::spawn(move || left.into_iter().for_each(|ts| drop(convert(&app, (ts, vec![], Ok(()))))));
+    }
+}
+
+fn convert(app: &App, (ts, labels, written): Raw) -> Result<PathBuf> {
     let mp4 = ts.with_extension("mp4");
     let result = remux(|w| std::io::copy(&mut File::open(&ts)?, w).map(drop), &mp4, &labels).and_then(|_| {
         std::fs::remove_file(&ts)?; // only once the mp4 is complete
@@ -558,7 +608,7 @@ pub fn finish_recording(app: &App) -> Option<Result<PathBuf>> {
         Ok(mp4)
     });
     app.emit_saved(&result, false);
-    Some(result)
+    result
 }
 
 #[cfg(test)]

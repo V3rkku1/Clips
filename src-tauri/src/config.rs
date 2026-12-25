@@ -47,6 +47,12 @@ pub struct Config {
     pub hotkeys: Hotkeys,
     /// User-added games: lowercase exe name to display name.
     pub games: BTreeMap<String, String>,
+    /// Clip length for single games, by folder name. 0: this game is not recorded.
+    pub lengths: BTreeMap<String, u32>,
+    /// Records every game from start to end, next to the clips.
+    pub record_all: bool,
+    /// Puts a clip on the clipboard when a key saved it.
+    pub auto_copy: bool,
     pub sound: bool,
     /// Also when the app took the clip by itself.
     pub auto_sound: bool,
@@ -111,6 +117,9 @@ impl Default for Config {
             lol: set(&["triple", "quad", "penta"]),
             hotkeys: Hotkeys::default(),
             games: BTreeMap::new(),
+            lengths: BTreeMap::new(),
+            record_all: false,
+            auto_copy: false,
             sound: true,
             auto_sound: true,
             sound_name: String::new(),
@@ -135,7 +144,13 @@ impl Config {
             self.height = self.height.clamp(420, 2160);
         }
         self.quality = self.quality.min(2);
+        self.lengths.values_mut().filter(|s| **s > 0).for_each(|s| *s = (*s).clamp(5, 600));
         self
+    }
+
+    /// How far back the clip key goes in this game. 0: the game is not recorded.
+    pub fn reach(&self, game: Option<&str>) -> u32 {
+        game.and_then(|g| self.lengths.get(&crate::library::clean(g))).copied().unwrap_or(self.seconds)
     }
 
     /// Longest clip anything can ask for, including a multi-kill still in progress.
@@ -194,5 +209,12 @@ mod tests {
         assert_eq!((c.seconds, c.hotkeys.clip.as_str()), (30, "F6"));
         assert_eq!(c.hotkeys.long, "Shift+F8");
         assert_eq!(c.buffer_seconds(), 74);
+    }
+
+    #[test]
+    fn single_games_have_their_own_length() {
+        let c = Config { lengths: [("Hades".into(), 9999), ("NieR Automata".into(), 30), ("Wallpaper".into(), 0)].into(), ..Default::default() }.clamp();
+        assert_eq!(["Hades", "NieR:Automata", "Wallpaper", "VALORANT"].map(|g| c.reach(Some(g))), [600, 30, 0, 15]);
+        assert_eq!(c.reach(None), 15);
     }
 }

@@ -3,6 +3,7 @@
 Instant replay for Windows games. Press **F8** and the last 15 seconds are saved. Local only: no account, no cloud.
 
 - **Home**: every time you played is one card, with its clips side by side, the results of the matches and "Play all"
+- **Review**: go through the new clips one by one, keep or delete each with one key
 - **Replay buffer**: 5 s to 10 min, 420p to 4K, 15 to 120 fps, captured and encoded on the GPU (NVENC, AMF, Quick Sync)
 - **Replay tape**: see the buffer with your kills on it, click any point to clip from there
 - **Auto clips**: CS2, VALORANT and League of Legends, you choose what triggers (2K, 3K, ace, pentakill, ...) and how much is kept before and after
@@ -11,7 +12,9 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 - **Match results**: when a match ends, CS2 tells score, map, kills, deaths and assists, LoL kills, deaths and assists, VALORANT score and map
 - **Titles that say what happened**: CS2 clips are named after the play, gun and map, VALORANT clips after the play and map
 - **Your own hotkeys** for clip, long clip (Shift+F8, last minute), screenshot and recording
-- **Screenshots** (F9) and full **recordings** (F10)
+- **Screenshots** (F9) and full **recordings** (F10, or every session by itself)
+- **Clip length for each game**, or no recording at all
+- **Copy new clips**: press F8, then Ctrl+V in a chat
 - **Stats**: clips per day, plays, maps and guns, every bar leads to its clips
 - **Library**: search like "3K Mirage yesterday", albums, favorites, drag clips into your editor
 - **Sound afterwards**: game, microphone and every app are tracks of their own

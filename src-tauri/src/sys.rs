@@ -219,7 +219,7 @@ mod win {
         }
         // Anti-cheat may refuse the path. The bare file name is public.
         let path = || exe_path(pid).or_else(|| processes().into_iter().find(|p| p.0 == pid).map(|p| p.2));
-        if big && let Some(name) = path().and_then(|p| game_name(&p, &cfg.games)) {
+        if big && let Some(name) = path().and_then(|p| game_name(&p, &cfg.games)).filter(|n| cfg.reach(Some(n)) > 0) {
             return Some(Game { name, pid, hwnd: hwnd.0 as isize });
         }
         let g = current?;

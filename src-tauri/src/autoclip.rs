@@ -210,7 +210,7 @@ fn cs2_listen(app: &App, tx: mpsc::Sender<Event>) -> Result<()> {
         events.iter().for_each(|e| app.mark(e.0, now));
         let weapon = last.as_ref().and_then(|s| s.weapon.clone());
         let cfg = app.cfg.read().unwrap();
-        if cfg.enabled && cfg.cs2_on && normal {
+        if cfg.enabled && cfg.cs2_on && normal && cfg.reach(Some(CS2)) > 0 {
             for (id, first) in events {
                 if cfg.cs2.contains(id) {
                     tx.send(Event { id, weapon: weapon.clone(), first })?;

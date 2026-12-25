@@ -37,19 +37,22 @@
   <symbol id="i-flag" viewBox="0 0 20 20"><path d="M6 3.500h8v13l-4-3-4 3z"/></symbol>
   <symbol id="i-home" viewBox="0 0 20 20"><path d="M3.500 9 10 3.500 16.500 9v6.500a1 1 0 0 1-1 1h-3.700v-4.300H8.200v4.300H4.500a1 1 0 0 1-1-1z"/></symbol>
   <symbol id="i-album" viewBox="0 0 20 20"><rect x="3" y="7.500" width="14" height="9" rx="2"/><path d="M5 5h10M7 2.700h6"/></symbol>
+  <symbol id="i-side" viewBox="0 0 20 20"><rect x="2.500" y="4" width="15" height="12" rx="2.500"/><path d="M7.700 4v12"/></symbol>
+  <symbol id="i-wide" viewBox="0 0 20 20"><rect x="2" y="5.500" width="16" height="9" rx="2"/></symbol>
   <symbol id="i-film" viewBox="0 0 20 20"><path d="M3 4.500h14v11H3zM7.700 4.500v11M12.300 4.500v11"/></symbol>
 </svg>
 
 <div id="glow" aria-hidden="true"></div>
 <aside data-tauri-drag-region>
-  <div class="brand" data-tauri-drag-region><svg viewBox="24 24 464 464" aria-hidden="true"><rect x="24" y="24" width="464" height="464" rx="108" fill="var(--tape)"/><path d="M196 164v184a14 14 0 0 0 21 12l158-92a14 14 0 0 0 0-24l-158-92a14 14 0 0 0-21 12zM128 164a14 14 0 0 1 28 0v184a14 14 0 0 1-28 0z" fill="var(--ink)"/></svg>Clips</div>
+  <div class="brand" data-tauri-drag-region><svg viewBox="24 24 464 464" aria-hidden="true"><rect x="24" y="24" width="464" height="464" rx="108" fill="var(--tape)"/><path d="M196 164v184a14 14 0 0 0 21 12l158-92a14 14 0 0 0 0-24l-158-92a14 14 0 0 0-21 12zM128 164a14 14 0 0 1 28 0v184a14 14 0 0 1-28 0z" fill="var(--ink)"/></svg><span>Clips</span></div>
   <nav id="nav" aria-label="Library"></nav>
   <div id="games" role="group" aria-label="Albums and games"></div>
   <small id="disk"></small>
-  <button id="settings"><svg><use href="#i-gear"/></svg>Settings</button>
+  <button id="settings" title="Settings"><svg><use href="#i-gear"/></svg>Settings</button>
 </aside>
 
 <header data-tauri-drag-region>
+  <button class="icon" id="rail" title="Small sidebar (Ctrl+B)" aria-label="Small sidebar"><svg><use href="#i-side"/></svg></button>
   <label class="search"><svg><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search, like: 3K Mirage yesterday" aria-label="Search clips" title="Ctrl+F"></label>
   <div class="gap" data-tauri-drag-region></div>
   <div class="window">
@@ -63,7 +66,7 @@
   <span id="live-icon"></span>
   <div id="live" role="status"><b id="live-title"></b><small id="live-text"></small></div>
   <button id="tape">
-    <span id="fill"></span><span id="ticks"></span><span id="marks"></span>
+    <span id="fill"></span><span id="reach"></span><span id="ticks"></span><span id="marks"></span>
     <span id="aim"><b id="aim-text"></b></span>
   </button>
   <div id="deck-buttons">
@@ -81,6 +84,7 @@
   <label title="From just before the first kill to just after the last"><input type="checkbox" class="switch" id="picked-tight" checked>Only the action</label>
   <button class="soft" id="picked-music" title="Plays under the game sound"></button>
   <button class="primary" id="picked-montage">Make montage</button>
+  <button class="soft" id="picked-all" title="Ctrl+A. Shift and a click selects everything in between.">Select all</button>
   <button class="soft" id="picked-album">Add to album</button>
   <button class="soft" id="picked-copy" title="Paste them in a folder, a chat or your editor">Copy files</button>
   <button class="soft" id="picked-delete">Delete</button>
@@ -120,6 +124,7 @@
         <button class="icon video-only" id="v-auto" title="Play the next clip at the end" aria-label="Play the next clip at the end"><svg><use href="#i-queue"/></svg></button>
         <select id="v-speed" class="video-only" aria-label="Playback speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
         <button class="icon" id="v-fit" title="Stretch to fill" aria-label="Stretch to fill"><svg><use href="#i-fit"/></svg></button>
+        <button class="icon" id="v-wide" title="Theater (T)" aria-label="Theater"><svg><use href="#i-wide"/></svg></button>
         <button class="icon" id="v-full" title="Full screen (F)" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
       </div>
     </div>
@@ -127,6 +132,7 @@
     <div class="v-title">
       <textarea id="v-name" aria-label="Name" spellcheck="false" maxlength="90" rows="1" title="Click to rename"></textarea>
       <div class="actions">
+        <button class="primary" id="v-keep" title="Keep it and go on (Enter)">Keep</button>
         <button class="soft" id="v-fav"><svg><use href="#i-star"/></svg>Favorite</button>
         <button class="icon" id="v-album" title="Add to album" aria-label="Add to album"><svg><use href="#i-album"/></svg></button>
         <button class="icon video-only" id="v-frame" title="Save this frame as a screenshot" aria-label="Save this frame"><svg><use href="#i-camera"/></svg></button>

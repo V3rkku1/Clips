@@ -26,7 +26,7 @@ pub struct Item {
 }
 
 /// Safe as a Windows file or folder name.
-fn clean(name: &str) -> String {
+pub fn clean(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
     s.trim().trim_end_matches([' ', '.']).chars().take(120).collect()
 }
@@ -64,6 +64,13 @@ pub fn keep_icon(app: &App, game: &sys::Game) -> Result<()> {
 pub fn icons(app: &App) -> BTreeMap<String, PathBuf> {
     let files = fs::read_dir(app.cache.join("icons")).into_iter().flatten().flatten().map(|f| f.path());
     files.filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), p))).collect()
+}
+
+/// Recordings that never became a mp4. A few hundred kilobytes hold no picture yet.
+pub fn raw_recordings(root: &Path) -> Vec<PathBuf> {
+    let files = |p: PathBuf| fs::read_dir(p).into_iter().flatten().flatten().map(|f| f.path());
+    let raw = |p: &PathBuf| p.extension().is_some_and(|e| e == "ts") && p.metadata().is_ok_and(|m| m.len() > 1_000_000);
+    files(root.into()).flat_map(|game| files(game.join("Recordings"))).filter(raw).collect()
 }
 
 pub fn list(root: &Path) -> Vec<Item> {
