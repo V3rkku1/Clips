@@ -3,7 +3,7 @@
 # Runs on Ubuntu 24.04 and needs: g++-mingw-w64-x86-64-posix nasm cmake pkg-config zstd
 set -euo pipefail
 out=$(realpath -m "$(dirname "$0")/../src-tauri/bin/ffmpeg-x86_64-pc-windows-msvc.exe")
-work=${1:-$(mktemp -d)}; mkdir -p "$work/pkg"; cd "$work"
+work=${1:-$(mktemp -d)}; mkdir -p "$work/pkg" "$(dirname "$out")"; cd "$work"
 host=x86_64-w64-mingw32; prefix=$work/pkg
 export CC=$host-gcc-posix CXX=$host-g++-posix PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig
 

@@ -9,7 +9,7 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 **League of Legends auto clips:** work by themselves.
 
 **New in 0.12: much lighter**
-- The download is a third of the size, and Clips takes about 25 MB on disk instead of 110 MB
+- The download is a quarter of the size, and Clips takes about 25 MB on disk instead of 110 MB
 - VALORANT auto clips and sound take about half the processor time while you play
 - NVIDIA drivers from 2023 and later work, not only the newest
 
