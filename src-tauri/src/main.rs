@@ -19,12 +19,12 @@ use std::{
     collections::VecDeque,
     path::PathBuf,
     process::Command,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Condvar, Mutex, RwLock},
     thread,
     time::{Duration, Instant},
 };
 use tauri::{
-    AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     menu::{MenuBuilder, MenuItemBuilder},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -51,7 +51,7 @@ pub struct App {
     /// Kills and other events the games reported lately, shown on the replay strip.
     pub marks: Mutex<VecDeque<(Instant, String)>>,
     /// Newest picture of the kill feed, until someone has looked at it.
-    pub feed: Mutex<Option<Picture>>,
+    pub feed: (Mutex<Option<Picture>>, Condvar),
 }
 
 impl App {
@@ -157,9 +157,9 @@ fn clip(app: &App, seconds: f32) {
     let copies = app.cfg.read().unwrap().auto_copy;
     if let Ok(path) = saved
         && copies
-        && let Err(e) = copy(&[path])
+        && let Err(e) = sys::copy_files(&[path])
     {
-        app.error(e);
+        app.error(text(e));
     }
 }
 
@@ -418,16 +418,7 @@ fn drag_items(app: Shared, window: tauri::WebviewWindow, paths: Vec<PathBuf>) ->
 /// Puts the file itself on the clipboard, ready to paste into a chat.
 #[tauri::command(async)]
 fn copy_items(app: Shared, paths: Vec<PathBuf>) -> Reply<()> {
-    copy(&owned_all(&app, &paths)?)
-}
-
-fn copy(paths: &[PathBuf]) -> Reply<()> {
-    // No file name can hold a "|".
-    let paths = paths.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("|");
-    let mut c = Command::new("powershell");
-    c.args(["-NoProfile", "-Command", "Set-Clipboard -LiteralPath ($env:CLIPS -split '\\|')"]).env("CLIPS", paths);
-    sys::hide_console(&mut c);
-    c.status().map_err(text)?.success().then_some(()).ok_or_else(|| "Could not copy".into())
+    sys::copy_files(&owned_all(&app, &paths)?).map_err(text)
 }
 
 #[tauri::command(async)]
@@ -475,6 +466,14 @@ fn show_window(app: &AppHandle) {
             .build();
         match built {
             Ok(w) => {
+                let page = w.clone();
+                w.on_window_event(move |e| {
+                    // A minimized window has no size. Its page would go on drawing if nobody told it.
+                    if let WindowEvent::Resized(size) = e {
+                        let page: &tauri::Webview = page.as_ref();
+                        let _ = if size.width == 0 { page.hide() } else { page.show() };
+                    }
+                });
                 // Never leave the window invisible, even if the page fails to load.
                 thread::sleep(Duration::from_secs(4));
                 if w.is_visible().is_ok_and(|v| !v) {

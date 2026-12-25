@@ -1,0 +1,101 @@
+Changes to FFmpeg 8.1 for Clips: download only a part of the screen from the GPU, and work on a GPU without video functions.
+--- a/libavfilter/vf_hwdownload.c
++++ b/libavfilter/vf_hwdownload.c
+@@ -33,8 +33,18 @@
+ 
+     AVBufferRef       *hwframes_ref;
+     AVHWFramesContext *hwframes;
++    int x, y, w, h;
+ } HWDownloadContext;
+ 
++#define OPTION(name, help) { #name, help, offsetof(HWDownloadContext, name), AV_OPT_TYPE_INT, { .i64 = 0 }, 0, INT_MAX, AV_OPT_FLAG_FILTERING_PARAM | AV_OPT_FLAG_VIDEO_PARAM }
++static const AVOption hwdownload_options[] = {
++    OPTION(x, "left edge of the part to download"),
++    OPTION(y, "top edge of the part to download"),
++    OPTION(w, "width of the part to download, 0 for the whole picture"),
++    OPTION(h, "height of the part to download"),
++    { NULL }
++};
++
+ static int hwdownload_query_formats(const AVFilterContext *avctx,
+                                     AVFilterFormatsConfig **cfg_in,
+                                     AVFilterFormatsConfig **cfg_out)
+@@ -107,6 +117,12 @@
+ 
+     outlink->w = inlink->w;
+     outlink->h = inlink->h;
++    if (ctx->w) {
++        if (ctx->x > inlink->w - ctx->w || ctx->y > inlink->h - ctx->h || !ctx->h)
++            return AVERROR(EINVAL);
++        outlink->w = ctx->w;
++        outlink->h = ctx->h;
++    }
+ 
+     return 0;
+ }
+@@ -131,8 +147,12 @@
+         goto fail;
+     }
+ 
+-    output = ff_get_video_buffer(outlink, ctx->hwframes->width,
+-                                 ctx->hwframes->height);
++    if (ctx->w) {
++        input->crop_left = ctx->x;
++        input->crop_top  = ctx->y;
++    }
++    output = ff_get_video_buffer(outlink, ctx->w ? ctx->w : ctx->hwframes->width,
++                                 ctx->w ? ctx->h : ctx->hwframes->height);
+     if (!output) {
+         err = AVERROR(ENOMEM);
+         goto fail;
+@@ -150,6 +170,8 @@
+     err = av_frame_copy_props(output, input);
+     if (err < 0)
+         goto fail;
++    if (ctx->w)
++        output->crop_left = output->crop_top = 0;
+ 
+     av_frame_free(&input);
+ 
+@@ -171,7 +193,7 @@
+ static const AVClass hwdownload_class = {
+     .class_name = "hwdownload",
+     .item_name  = av_default_item_name,
+-    .option     = NULL,
++    .option     = hwdownload_options,
+     .version    = LIBAVUTIL_VERSION_INT,
+ };
+ 
+--- a/libavutil/hwcontext_d3d11va.c
++++ b/libavutil/hwcontext_d3d11va.c
+@@ -462,9 +462,12 @@
+     ID3D11Texture2D_GetDesc(s->staging_texture, &desc);
+ 
+     if (download) {
++        // A smaller destination takes the part of the picture at the crop offset, and only that leaves the GPU.
++        D3D11_BOX box = { src->crop_left, src->crop_top, 0, src->crop_left + w, src->crop_top + h, 1 };
++        int part = w < src->width || h < src->height;
+         ID3D11DeviceContext_CopySubresourceRegion(device_hwctx->device_context,
+                                                   staging, 0, 0, 0, 0,
+-                                                  texture, index, NULL);
++                                                  texture, index, part ? &box : NULL);
+ 
+         hr = ID3D11DeviceContext_Map(device_hwctx->device_context,
+                                      staging, 0, D3D11_MAP_READ, 0, &map);
+@@ -529,14 +532,14 @@
+         hr = ID3D11DeviceContext_QueryInterface(device_hwctx->device, &IID_ID3D11VideoDevice,
+                                                 (void **)&device_hwctx->video_device);
+         if (FAILED(hr))
+-            return AVERROR_UNKNOWN;
++            device_hwctx->video_device = NULL;
+     }
+ 
+     if (!device_hwctx->video_context) {
+         hr = ID3D11DeviceContext_QueryInterface(device_hwctx->device_context, &IID_ID3D11VideoContext,
+                                                 (void **)&device_hwctx->video_context);
+         if (FAILED(hr))
+-            return AVERROR_UNKNOWN;
++            device_hwctx->video_context = NULL;
+     }
+ 
+     return 0;

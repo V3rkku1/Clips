@@ -40,9 +40,12 @@ struct Counts(Vec<u16>, usize);
 
 impl Counts {
     fn new(rgb: &[u8], w: usize, is: impl Fn(i32, i32, i32) -> bool) -> Self {
-        let mut sums = vec![0; w];
-        for (i, p) in rgb.chunks_exact(3).enumerate() {
-            sums.push(sums[i] + is(p[0] as i32, p[1] as i32, p[2] as i32) as u16);
+        let mut sums = vec![0; w * (rgb.len() / 3 / w + 1)];
+        for (y, line) in rgb.chunks_exact(w * 3).enumerate() {
+            let (above, below) = sums[y * w..].split_at_mut(w);
+            for ((p, a), b) in line.chunks_exact(3).zip(above).zip(below) {
+                *b = *a + is(p[0] as i32, p[1] as i32, p[2] as i32) as u16;
+            }
         }
         Counts(sums, w)
     }
@@ -74,18 +77,24 @@ const MOUSE: [&[u8; 30]; 17] = [
 
 /// Whether a teammate is being watched, so the player is dead. Real panels match by 0.83 and more, all else by 0.56 at most.
 pub fn watching(rgb: &[u8], w: usize) -> bool {
-    // Takes out brightness and contrast, so that only the shape counts.
-    let shape = |v: Vec<f32>| {
-        let mean = v.iter().sum::<f32>() / v.len() as f32;
-        let size = v.iter().map(|x| (x - mean).powi(2)).sum::<f32>().sqrt() + 20.0;
-        v.into_iter().map(|x| (x - mean) / size).collect::<Vec<_>>()
-    };
-    let mouse = shape(MOUSE.iter().flat_map(|l| l.iter().map(|c| (c - b'0') as f32 * 25.0)).collect());
-    (HEIGHT..=PICTURE - MOUSE.len()).any(|y| {
-        (74..=86).any(|x| {
-            // White is the only color whose weakest part is strong, so a bright green wall does not hide it.
-            let white = |x, y| rgb[(y * w + x) * 3..][..3].iter().copied().min().unwrap() as f32;
-            shape((y..y + MOUSE.len()).flat_map(|y| (x..x + 30).map(move |x| white(x, y))).collect()).iter().zip(&mouse).map(|(a, b)| a * b).sum::<f32>() > 0.75
+    let count = (MOUSE.len() * 30) as f32;
+    // Without brightness and contrast, so that only the shape counts: how far from the mean, and how far all together.
+    let spread = |sum: f32, squares: f32| (squares - sum * sum / count).max(0.0).sqrt() + 20.0;
+    let mouse: Vec<f32> = MOUSE.iter().flat_map(|l| l.iter().map(|c| (c - b'0') as f32 * 25.0)).collect();
+    let (sum, squares) = mouse.iter().fold((0.0, 0.0), |(s, q), v| (s + v, q + v * v));
+    let size = spread(sum, squares);
+    let mouse: Vec<f32> = mouse.iter().map(|v| (v - sum / count) / size).collect();
+    // White is the only color whose weakest part is strong, so a bright green wall does not hide it.
+    let white: Vec<f32> = (HEIGHT..PICTURE).flat_map(|y| rgb[(y * w + 74) * 3..][..42 * 3].chunks_exact(3)).map(|p| p[0].min(p[1]).min(p[2]) as f32).collect();
+    (0..=STRIP - MOUSE.len()).any(|y| {
+        (0..=12).any(|x| {
+            let (mut sum, mut squares, mut both) = (0.0, 0.0, 0.0);
+            for (line, m) in white.chunks_exact(42).skip(y).zip(mouse.chunks_exact(30)) {
+                for (v, m) in line[x..x + 30].iter().zip(m) {
+                    (sum, squares, both) = (sum + v, squares + v * v, both + v * m);
+                }
+            }
+            both / spread(sum, squares) > 0.75
         })
     })
 }

@@ -1205,8 +1205,9 @@ async function renderTape() {
     .filter(s => s < seconds).map(s => el('i', { style: `right:${at(s)}` })));
   $('marks').replaceChildren(...marks.filter(m => m.ago < seconds).map(m =>
     el('i', { className: m.id, style: `right:${at(m.ago)}`, textContent: ['kill', 'headshot'].includes(m.id) ? '' : EVENTS[m.id] })));
-  // Drifts until the next look at the buffer. The compositor does it, not this script.
-  $('marks').animate([{ translate: '0' }, { translate: `-${at(1)}` }], { duration: 1000, fill: 'forwards' });
+  $('marks').getAnimations().forEach(a => a.cancel());
+  // Drifts until the next look at the buffer. Not next to a game: that would draw all the time on the game's GPU.
+  if (document.hasFocus()) $('marks').animate([{ translate: '0' }, { translate: `-${at(1)}` }], { duration: 1000, fill: 'forwards' });
 }
 setInterval(() => { if (status) renderTape(); }, 1000);
 /** Seconds back under the pointer. */

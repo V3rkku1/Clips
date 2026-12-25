@@ -1,10 +1,12 @@
 //! Replay buffer: encoded MPEG-TS cut into one chunk per keyframe.
+use crate::sys;
 use std::{
     collections::VecDeque,
     fs::File,
     io::{self, Write},
+    io::Seek,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -14,22 +16,19 @@ const PMT_PID: u16 = 0x1000;
 
 pub enum Chunk {
     Mem(Vec<u8>),
-    Disk(PathBuf),
+    /// A temporary file. Windows keeps it in memory it has to spare, so a minute of replay takes nothing away from the game.
+    Disk(Mutex<File>),
 }
 
 impl Chunk {
     pub fn write_to(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Chunk::Mem(b) => out.write_all(b),
-            Chunk::Disk(p) => io::copy(&mut File::open(p)?, out).map(drop),
-        }
-    }
-}
-
-impl Drop for Chunk {
-    fn drop(&mut self) {
-        if let Chunk::Disk(p) = self {
-            let _ = std::fs::remove_file(p);
+            Chunk::Disk(f) => {
+                let mut f = f.lock().unwrap();
+                f.rewind()?;
+                io::copy(&mut *f, out).map(drop)
+            }
         }
     }
 }
@@ -44,8 +43,8 @@ pub struct Ring {
     tables: Vec<u8>,
     partial: Vec<u8>,
     pub keep: Duration,
-    /// Directory for chunks when the buffer is too big for memory.
-    pub spill: Option<PathBuf>,
+    /// Where the chunks go.
+    pub dir: PathBuf,
     serial: u64,
     /// Names of the sound tracks after the mix.
     pub tracks: Vec<String>,
@@ -85,26 +84,19 @@ impl Ring {
     /// Close the current chunk and drop whatever is older than `keep`.
     fn cut(&mut self, now: Instant) {
         let Some(start) = self.cur_start.take() else { return };
-        let mut data = std::mem::take(&mut self.cur);
-        self.cur.reserve(data.len());
-        data.shrink_to_fit(); // growing doubles the space, and a chunk stays for minutes
         if let Some(f) = &mut self.recording
-            && let Err(e) = f.write_all(&data)
+            && let Err(e) = f.write_all(&self.cur)
         {
             self.recording_error = Some(e);
             self.recording = None;
         }
         self.serial += 1;
-        let chunk = match &self.spill {
-            Some(dir) => {
-                let path = dir.join(format!("{}.ts", self.serial));
-                match std::fs::write(&path, &data) {
-                    Ok(()) => Chunk::Disk(path),
-                    Err(_) => Chunk::Mem(data),
-                }
-            }
-            None => Chunk::Mem(data),
+        let file = sys::temp_file(&self.dir.join(format!("{}.ts", self.serial)));
+        let chunk = match file.and_then(|mut f| f.write_all(&self.cur).map(|_| f)) {
+            Ok(f) => Chunk::Disk(Mutex::new(f)),
+            Err(_) => Chunk::Mem(self.cur.clone()),
         };
+        self.cur.clear();
         self.chunks.push_back((now - start, Arc::new(chunk)));
         let mut total: Duration = self.chunks.iter().map(|c| c.0).sum();
         while let Some(&(d, _)) = self.chunks.front() {
@@ -204,9 +196,9 @@ mod tests {
         v
     }
 
-    fn filled(spill: Option<PathBuf>) -> (Ring, Instant) {
+    fn filled(dir: PathBuf) -> (Ring, Instant) {
         let t = Instant::now();
-        let mut r = Ring { keep: Duration::from_secs(5), spill, ..Default::default() };
+        let mut r = Ring { keep: Duration::from_secs(5), dir, ..Default::default() };
         let mut stream = [packet(0, true, false, 0), packet(PMT_PID, true, false, 0)].concat();
         for s in 0..20u8 {
             stream.extend(packet(VIDEO_PID, true, true, s));
@@ -222,9 +214,9 @@ mod tests {
 
     #[test]
     fn keeps_only_the_requested_past() {
-        let (r, now) = filled(None);
+        let (r, now) = filled("no such folder".into());
         assert_eq!(r.chunks.len(), 5);
-        assert!(r.chunks.iter().all(|c| matches!(&*c.1, Chunk::Mem(b) if b.capacity() == b.len())), "no unused memory");
+        assert!(r.chunks.iter().all(|c| matches!(&*c.1, Chunk::Mem(_))), "a disk that refuses costs no clip");
         let b = bytes(&r.last(Duration::from_secs(3), now));
         // tables + 2 full chunks + the unfinished chunk without its last frame
         assert_eq!(b.len(), PACKET * (2 + 4 + 1));
@@ -232,20 +224,24 @@ mod tests {
     }
 
     #[test]
-    fn spills_to_disk_and_cleans_up() {
+    fn lives_in_temporary_files() {
         let dir = std::env::temp_dir().join(format!("clips-ring-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (mut r, now) = filled(Some(dir.clone()));
-        assert_eq!(bytes(&r.last(Duration::from_secs(3), now)).len(), PACKET * 7);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+        let (mut r, now) = filled(dir.clone());
+        assert!(r.chunks.iter().all(|c| matches!(&*c.1, Chunk::Disk(_))));
+        let clip = r.last(Duration::from_secs(3), now);
+        let (first, second) = (bytes(&clip), bytes(&clip));
+        assert!(first.len() == PACKET * 7 && first[2 * PACKET + 100] == 17 && first == second);
         r.clear();
+        assert_eq!(bytes(&clip).len(), PACKET * 7, "a clip being saved keeps its files");
+        drop(clip);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
     fn session_restart_keeps_history() {
-        let (mut r, now) = filled(None);
+        let (mut r, now) = filled("no such folder".into());
         r.end_session(now);
         assert_eq!(bytes(&r.last(Duration::from_secs(99), now)).len(), PACKET * (2 + 4 * 2 + 1));
     }

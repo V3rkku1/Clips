@@ -72,14 +72,17 @@ mod win {
         config::Config,
         recorder::Source,
     };
-    use anyhow::Result;
+    use anyhow::{Context, Result, bail};
     use std::{
+        cell::RefCell,
         collections::{BTreeSet, VecDeque},
-        os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt},
-        path::PathBuf,
+        ffi::c_void,
+        fs::File,
+        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt},
+        path::{Path, PathBuf},
         process::{Child, Command},
         sync::{
-            Mutex,
+            Mutex, OnceLock,
             atomic::{AtomicBool, Ordering},
         },
     };
@@ -87,8 +90,8 @@ mod win {
     use windows::{
         Wdk::Graphics::Direct3D::{D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL, D3DKMTSetProcessSchedulingPriorityClass},
         Win32::{
-            Storage::FileSystem::GetDiskFreeSpaceExW,
-            Foundation::{COLORREF, CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT},
+            Storage::FileSystem::{FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE, GetDiskFreeSpaceExW},
+            Foundation::{COLORREF, CloseHandle, GlobalFree, HANDLE, HWND, LPARAM, POINT, RECT},
             Graphics::{
                 Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
                 Gdi::{
@@ -98,8 +101,15 @@ mod win {
                 },
             },
             Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_MEMORY, SND_NODEFAULT},
+            Networking::WinHttp::{
+                SECURITY_FLAG_IGNORE_CERT_CN_INVALID, SECURITY_FLAG_IGNORE_CERT_DATE_INVALID, SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE, SECURITY_FLAG_IGNORE_UNKNOWN_CA, WINHTTP_ACCESS_TYPE_NO_PROXY,
+                WINHTTP_FLAG_SECURE, WINHTTP_OPTION_SECURITY_FLAGS, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders,
+                WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+            },
             System::{
+                DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
                 Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+                Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
                 Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
                 Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
             },
@@ -109,13 +119,85 @@ mod win {
                 WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
-        core::{BOOL, PCWSTR, PWSTR, w},
+        core::{BOOL, HSTRING, PCWSTR, PWSTR, w},
     };
 
-    pub fn disk_free(folder: &std::path::Path) -> Option<u64> {
+    pub fn disk_free(folder: &Path) -> Option<u64> {
         let mut free = 0;
-        unsafe { GetDiskFreeSpaceExW(&windows::core::HSTRING::from(folder), Some(&mut free), None, None) }.ok()?;
+        unsafe { GetDiskFreeSpaceExW(&HSTRING::from(folder), Some(&mut free), None, None) }.ok()?;
         Some(free)
+    }
+
+    /// Gone as soon as it is closed, also after a crash. Until then Windows keeps it in memory that nobody needs, and writes it to the disk only when that runs out.
+    pub fn temp_file(path: &Path) -> std::io::Result<File> {
+        File::options().read(true).write(true).create_new(true).attributes(FILE_ATTRIBUTE_TEMPORARY.0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0).open(path)
+    }
+
+    /// Asks a Riot program on this PC. Its certificate is self-signed, which is fine for an address that never leaves the PC.
+    pub fn local_get(port: u16, path: &str, headers: &str) -> Result<Vec<u8>> {
+        struct Handle(*mut c_void);
+        impl Drop for Handle {
+            fn drop(&mut self) {
+                let _ = unsafe { WinHttpCloseHandle(self.0) };
+            }
+        }
+        // Lives as long as the app, because it keeps the connections open: encryption has to be set up only once.
+        static SESSION: OnceLock<usize> = OnceLock::new();
+        unsafe {
+            let session = *SESSION.get_or_init(|| {
+                let s = WinHttpOpen(w!("Clips"), WINHTTP_ACCESS_TYPE_NO_PROXY, None, None, 0);
+                let _ = WinHttpSetTimeouts(s, 2000, 2000, 2000, 2000);
+                s as usize
+            });
+            let server = Handle(WinHttpConnect(session as _, w!("127.0.0.1"), port, 0));
+            let request = Handle(WinHttpOpenRequest(server.0, w!("GET"), &HSTRING::from(path), None, None, std::ptr::null(), WINHTTP_FLAG_SECURE));
+            let trust = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+            WinHttpSetOption(Some(request.0), WINHTTP_OPTION_SECURITY_FLAGS, Some(&trust.to_ne_bytes()))?;
+            let headers: Vec<u16> = headers.encode_utf16().collect();
+            WinHttpSendRequest(request.0, (!headers.is_empty()).then_some(&headers), None, 0, 0, 0)?;
+            WinHttpReceiveResponse(request.0, std::ptr::null_mut())?;
+            let (mut code, mut size) = (0u32, 4);
+            WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some((&raw mut code).cast()), &mut size, std::ptr::null_mut())?;
+            if code != 200 {
+                bail!("{path}: {code}");
+            }
+            let (mut out, mut part, mut n) = (Vec::new(), [0u8; 8192], 0);
+            loop {
+                WinHttpReadData(request.0, part.as_mut_ptr().cast(), part.len() as u32, &mut n)?;
+                if n == 0 {
+                    return Ok(out);
+                }
+                out.extend(&part[..n as usize]);
+            }
+        }
+    }
+
+    /// Puts the files themselves on the clipboard, like Ctrl+C in Explorer.
+    pub fn copy_files(paths: &[PathBuf]) -> Result<()> {
+        // DROPFILES: where the names begin, nothing for 12 bytes, and that they are UTF-16.
+        let mut data: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|n| n.to_le_bytes()).collect();
+        let names = paths.iter().flat_map(|p| p.as_os_str().encode_wide().chain([0])).chain([0]);
+        data.extend(names.flat_map(u16::to_le_bytes));
+        const CF_HDROP: u32 = 15;
+        // Another program may be reading it right now.
+        let open = (0..20).any(|_| unsafe { OpenClipboard(None) }.is_ok() || { std::thread::sleep(std::time::Duration::from_millis(25)); false });
+        if !open {
+            bail!("Another program is using the clipboard");
+        }
+        let put = || unsafe {
+            EmptyClipboard()?;
+            let mem = GlobalAlloc(GMEM_MOVEABLE, data.len())?;
+            let to = GlobalLock(mem);
+            if !to.is_null() {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), to.cast(), data.len());
+                let _ = GlobalUnlock(mem);
+            }
+            // From here on the memory belongs to Windows.
+            SetClipboardData(CF_HDROP, Some(HANDLE(mem.0))).map(drop).inspect_err(|_| drop(GlobalFree(Some(mem))))
+        };
+        let done = put();
+        let _ = unsafe { CloseClipboard() };
+        done.context("Could not copy")
     }
 
     pub fn hide_console(c: &mut Command) {
@@ -247,9 +329,29 @@ mod win {
         (w >= 64 && h >= 64).then_some(Source { adapter, output, vendor, x: x as u32, y: y as u32, w: w as u32 & !1, h: h as u32 & !1, origin: (r.left, r.top) })
     }
 
+    /// Which GPU and which of its outputs a monitor hangs on.
     fn find_output(monitor: HMONITOR) -> Option<(u32, u32, u32, RECT)> {
+        // Asked every second, and going through every GPU can wake up one that sleeps: the answer counts until something about the screens changes.
+        thread_local!(static KNOWN: RefCell<Option<(IDXGIFactory1, HMONITOR, (u32, u32, u32, RECT))>> = const { RefCell::new(None) });
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetMonitorInfoW(monitor, &mut info) };
+        KNOWN.with_borrow_mut(|known| {
+            if let Some((factory, m, out)) = known
+                && *m == monitor
+                && out.3 == info.rcMonitor
+                && unsafe { factory.IsCurrent() }.as_bool()
+            {
+                return Some(*out);
+            }
+            let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+            let out = search_output(&factory, monitor)?;
+            *known = Some((factory, monitor, out));
+            Some(out)
+        })
+    }
+
+    fn search_output(factory: &IDXGIFactory1, monitor: HMONITOR) -> Option<(u32, u32, u32, RECT)> {
         unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
             for a in 0.. {
                 let adapter = factory.EnumAdapters(a).ok()?;
                 for o in 0.. {
@@ -480,9 +582,10 @@ mod stub {
         config::Config,
         recorder::Source,
     };
-    use anyhow::Result;
+    use anyhow::{Result, bail};
     use std::{
-        path::PathBuf,
+        fs::File,
+        path::{Path, PathBuf},
         process::Command,
         sync::{
             Mutex,
@@ -491,8 +594,19 @@ mod stub {
         time::Duration,
     };
 
-    pub fn disk_free(_: &std::path::Path) -> Option<u64> {
+    pub fn disk_free(_: &Path) -> Option<u64> {
         None
+    }
+    pub fn temp_file(path: &Path) -> std::io::Result<File> {
+        let f = File::options().read(true).write(true).create_new(true).open(path)?;
+        std::fs::remove_file(path)?;
+        Ok(f)
+    }
+    pub fn local_get(_: u16, _: &str, _: &str) -> Result<Vec<u8>> {
+        bail!("only on Windows")
+    }
+    pub fn copy_files(_: &[PathBuf]) -> Result<()> {
+        bail!("only on Windows")
     }
     pub fn hide_console(_: &mut Command) {}
     pub fn low_priority(_: &mut Command) {}

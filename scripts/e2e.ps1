@@ -102,6 +102,7 @@ function Send-Kills($n, $mode = 'competitive', $phase = 'live') {
 Add-Type -Name Keys -Namespace Win -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, int f, int e);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(IntPtr c, string title);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
 [DllImport("user32.dll")] public static extern void mouse_event(int f, int x, int y, int d, IntPtr e);
 public struct Box { public int Left, Top, Right, Bottom; }
@@ -180,6 +181,11 @@ try {
   }
   Save-Screen window
   Show-Load 'window open'
+  [Win.Keys]::ShowWindow($w, 6) | Out-Null
+  Start-Sleep 1
+  Show-Load 'window minimized'
+  [Win.Keys]::ShowWindow($w, 9) | Out-Null
+  Start-Sleep 1
 
   "--- Drag a clip into another program"
   $r = New-Object Win.Keys+Box

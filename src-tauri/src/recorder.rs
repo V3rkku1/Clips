@@ -16,9 +16,6 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// Above this the buffer lives on disk instead of in memory.
-const MAX_MEMORY: u64 = 1 << 30;
-
 /// Part of a monitor to capture, in physical pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
@@ -92,7 +89,7 @@ const HEVC_NVENC: Encoder = Encoder { name: "hevc_nvenc", ..NVENC };
 const HEVC_AMF: Encoder = Encoder { name: "hevc_amf", ..AMF };
 const HEVC_QSV: Encoder = Encoder { name: "hevc_qsv", ..QSV };
 const HEVC_MF: Encoder = Encoder { name: "hevc_mf", ..MF };
-const X264: Encoder = Encoder { name: "libx264", gpu: false, qsv: false, upload: false, rgb: false, args: &["-preset", "superfast"] };
+const X264: Encoder = Encoder { name: "libx264", gpu: false, qsv: false, upload: false, rgb: false, args: &["-preset", "superfast", "-threads:v", "4"] }; // each thread holds pictures: 20 MB at 1080p
 
 /// Set when Direct3D capture does not work at all (no usable GPU): capture through plain Windows calls.
 static NO_D3D: AtomicBool = AtomicBool::new(false);
@@ -211,14 +208,22 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64, fe
         )
     };
     let mut c = ffmpeg();
+    if enc.gpu && !enc.upload {
+        c.args(["-filter_complex_threads", "1"]); // the GPU does the work, a thread for every core would only wait
+    }
     c.args(["-f", "s16le", "-ar", "48000", "-ac", &(2 + 2 * s.tracks.len()).to_string(), "-i", "pipe:0"]);
     let mut screen = grab(&mut c, 1, &s.src, fps, s.cursor);
     let mut extra = String::new();
     if feed.is_some() {
         let ([x, y, w, h], width) = killfeed::area(s.src.w, s.src.h);
         let [sy, sh] = killfeed::strip(s.src.h);
+        // Only these two parts leave the GPU, a seventh of the picture.
+        let part = |x, y, w, h| if download().is_empty() { format!("crop={w}:{h}:{x}:{y}") } else { format!("hwdownload={x}:{y}:{w}:{h},format=bgra") };
         screen += ",split[feed0][main];[main]null";
-        extra += &format!(";[feed0]fps=4,{}split[a][b];[a]crop={w}:{h}:{x}:{y},scale={width}:{}:flags=bilinear:threads=1[a];[b]crop={w}:{sh}:0:{sy},scale={width}:{}:flags=bilinear:threads=1[b];[a][b]vstack,format=rgb24[feed]", download(), killfeed::HEIGHT, killfeed::PICTURE - killfeed::HEIGHT);
+        extra += &format!(
+            ";[feed0]fps=4,split[a][b];[a]{},scale={width}:{}:flags=bilinear:threads=1[a];[b]{},scale={width}:{}:flags=bilinear:threads=1[b];[a][b]vstack,format=rgb24[feed]",
+            part(x, y, w, h), killfeed::HEIGHT, part(0, sy, w, sh), killfeed::PICTURE - killfeed::HEIGHT
+        );
     }
     // The mix is the first track, because that is the one players and web sites use.
     let sounds = 1 + s.tracks.len();
@@ -268,7 +273,8 @@ fn receive_feed(app: Arc<App>, spec: &Spec) -> Result<u16> {
         let Ok((mut from, _)) = listener.accept() else { return };
         let mut rgb = vec![0; width * killfeed::PICTURE * 3];
         while from.read_exact(&mut rgb).is_ok() {
-            *app.feed.lock().unwrap() = Some(Picture { width, rgb: rgb.clone() });
+            *app.feed.0.lock().unwrap() = Some(Picture { width, rgb: rgb.clone() });
+            app.feed.1.notify_one();
         }
     });
     Ok(port)
@@ -330,6 +336,7 @@ pub fn supervise(app: Arc<App>) {
     let spill = app.cache.join("buffer");
     let _ = std::fs::remove_dir_all(&spill); // our own leftovers from a crash
     let _ = std::fs::create_dir_all(&spill);
+    app.ring.lock().unwrap().dir = spill;
     let mut session: Option<Session> = None;
     let mut shape = None;
     let mut encoder = 0;
@@ -374,7 +381,6 @@ pub fn supervise(app: Arc<App>) {
             w.feed = autoclip::valorant_on(&app) && !NO_FEED.load(Ordering::Relaxed);
             w.away = seen.elapsed() > AWAY;
         }
-        let bitrate = wanted.as_ref().map_or(0, |w| w.bitrate);
 
         // Capture died: resolution change, GPU driver reset, or an encoder this PC does not have.
         if let Some(s) = &mut session
@@ -446,12 +452,7 @@ pub fn supervise(app: Arc<App>) {
             }
         }
 
-        let seconds = cfg.buffer_seconds();
-        {
-            let mut ring = app.ring.lock().unwrap();
-            ring.keep = Duration::from_secs(seconds as u64);
-            ring.spill = (bitrate / 8 * seconds as u64 > MAX_MEMORY).then(|| spill.clone());
-        }
+        app.ring.lock().unwrap().keep = Duration::from_secs(cfg.buffer_seconds() as u64);
         let live = session.as_ref().filter(|s| s.got_data.load(Ordering::Relaxed));
         if let Some(s) = live {
             error = NO_FEED.load(Ordering::Relaxed).then(|| "VALORANT auto clips are off: this GPU cannot read the kill feed. Restart Clips to try again.".to_string());
@@ -513,7 +514,7 @@ pub fn remux(input: impl FnOnce(&mut dyn Write) -> std::io::Result<()>, out: &Pa
     let mut c = ffmpeg();
     sys::low_priority(&mut c); // a clip is saved in the middle of a fight
     let mut child = c
-        .args(["-fflags", "+discardcorrupt", "-f", "mpegts", "-i", "pipe:0", "-map", "0", "-c", "copy", "-movflags", "+faststart"])
+        .args(["-fflags", "+discardcorrupt", "-f", "mpegts", "-i", "pipe:0", "-map", "0", "-c", "copy"])
         .args(labels)
         .args(["-f", "mp4"])
         .arg(out)
@@ -532,7 +533,9 @@ pub fn remux(input: impl FnOnce(&mut dyn Write) -> std::io::Result<()>, out: &Pa
 }
 
 pub fn save_clip(app: &App, seconds: f32, label: &str) -> Result<PathBuf> {
-    let labels = labels(app, seconds);
+    let mut labels = labels(app, seconds);
+    // Lets web sites play it before all of it has arrived. A long recording would be written twice for that.
+    labels.extend(["-movflags".into(), "+faststart".into()]);
     let chunks = app.ring.lock().unwrap().last(Duration::from_secs_f32(seconds), Instant::now());
     if chunks.is_empty() {
         bail!("Nothing to clip yet. Open a game, or turn on desktop capture in Settings.");

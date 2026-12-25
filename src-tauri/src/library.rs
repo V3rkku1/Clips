@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -189,10 +189,28 @@ pub fn restore(root: &Path, paths: &[PathBuf]) -> Result<()> {
     Ok(trash::os_limited::restore_all(back)?)
 }
 
-/// Length from the mp4 header, which `+faststart` puts at the front of the file.
+/// The first `limit` bytes of the index of an mp4. Clips have it in front, long recordings at the end. None while the file is still being written.
+fn index(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let mut f = fs::File::open(path).ok()?;
+    let (mut at, mut head, mut out) = (0, [0; 16], Vec::new());
+    loop {
+        f.seek(SeekFrom::Start(at)).ok()?;
+        f.read_exact(&mut head).ok()?;
+        let size = match u32::from_be_bytes(head[..4].try_into().unwrap()) {
+            1 => u64::from_be_bytes(head[8..].try_into().unwrap()),
+            n => n as u64,
+        };
+        if &head[4..8] == b"moov" {
+            f.seek(SeekFrom::Start(at)).ok()?;
+            f.take(size.min(limit)).read_to_end(&mut out).ok()?;
+            return Some(out);
+        }
+        at = at.checked_add(size).filter(|_| size >= 8)?;
+    }
+}
+
 fn duration(path: &Path) -> Option<f64> {
-    let mut head = Vec::new();
-    fs::File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
+    let head = index(path, 4096)?;
     let at = head.windows(4).position(|w| w == b"mvhd")? + 4;
     let int = |o: usize, n: usize| Some(head.get(at + o..at + o + n)?.iter().fold(0u64, |a, b| a << 8 | *b as u64));
     let (scale, length) = if head.get(at)? == &1 { (int(20, 4)?, int(24, 8)?) } else { (int(12, 4)?, int(16, 4)?) };
@@ -320,8 +338,7 @@ pub fn labels(tracks: &[String], moments: &str) -> Vec<String> {
 }
 
 pub fn details(path: &Path) -> Result<Details> {
-    let mut head = Vec::new();
-    fs::File::open(path)?.take(16 << 20).read_to_end(&mut head)?;
+    let head = index(path, 64 << 20).unwrap_or_default();
     let field = |mark: &str| {
         let at = head.windows(mark.len()).position(|w| w == mark.as_bytes()).map_or(head.len(), |at| at + mark.len());
         let end = head[at..].iter().position(|b| *b < b' ' || *b == b';').unwrap_or(0);
@@ -460,9 +477,7 @@ fn render(mut c: Command, out: PathBuf) -> Result<PathBuf> {
 }
 
 fn has_sound(path: &Path) -> bool {
-    let mut head = Vec::new();
-    let read = fs::File::open(path).and_then(|f| f.take(1 << 20).read_to_end(&mut head));
-    read.is_ok() && head.windows(4).any(|w| w == b"soun")
+    index(path, 64 << 20).is_some_and(|i| i.windows(4).any(|w| w == b"soun"))
 }
 
 /// One frame of a clip as a screenshot of the same game.
@@ -599,6 +614,7 @@ mod tests {
         assert_eq!(details(&clip).unwrap().tracks, names);
         assert_eq!(details(&clip).unwrap().moments, [(4.5, "kill".to_string()), (2.25, "double".to_string())]);
         assert!((duration(&clip).unwrap() - 6.0).abs() < 0.2);
+        assert!(index(&clip, 8).is_some() && fs::read(&clip).unwrap()[..4096].windows(4).all(|w| w != b"moov"), "like a recording: the index at the end");
 
         let cut = || Export { start: 1.5, end: 3.5, vertical: false, mute: false, slow: false, gif: false, max_mb: None, volumes: None, crop: None, text: String::new() };
         let a = export(&clip, &cut()).unwrap();

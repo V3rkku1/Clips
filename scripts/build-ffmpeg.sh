@@ -2,7 +2,7 @@
 # Builds the ffmpeg that ships inside the installer: version 8.1 with what Clips uses, a fifth of the size of a full build.
 # Runs on Ubuntu 24.04 and needs: g++-mingw-w64-x86-64-posix nasm cmake pkg-config zstd
 set -euo pipefail
-out=$(realpath -m "$(dirname "$0")/../src-tauri/bin/ffmpeg-x86_64-pc-windows-msvc.exe")
+out=$(realpath -m "$(dirname "$0")/../src-tauri/bin/ffmpeg-x86_64-pc-windows-msvc.exe"); patch=$(realpath "$(dirname "$0")/ffmpeg.patch")
 work=${1:-$(mktemp -d)}; mkdir -p "$work/pkg" "$(dirname "$out")"; cd "$work"
 host=x86_64-w64-mingw32; prefix=$work/pkg
 export CC=$host-gcc-posix CXX=$host-g++-posix PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig
@@ -45,6 +45,7 @@ printf 'Name: harfbuzz\nDescription: text\nVersion: 10.2.0\nRequires: freetype2\
 # rv40 is only here because h264 shares a table with it.
 list() { local IFS=,; echo "$*"; }
 cd ffmpeg
+patch -sNp1 < "$patch"
 ./configure --arch=x86_64 --target-os=mingw32 --cross-prefix=$host- --cc=$CC --cxx=$CXX --pkg-config=pkg-config --pkg-config-flags=--static \
   --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib -static -Wl,--gc-sections" --extra-libs=-lstdc++ --extra-version=clips \
   --enable-gpl --disable-autodetect --disable-debug --disable-doc --disable-ffplay --disable-ffprobe --enable-w32threads \

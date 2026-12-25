@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: key
-        run: echo "key=ffmpeg-$(sha256sum scripts/build-ffmpeg.sh | cut -c1-20)" >> "$GITHUB_OUTPUT"
+        run: echo "key=ffmpeg-$(cat scripts/build-ffmpeg.sh scripts/ffmpeg.patch | sha256sum | cut -c1-20)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         id: cache
         with:

@@ -13,7 +13,6 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
@@ -413,6 +412,9 @@ pub fn valorant_on(app: &App) -> bool {
 }
 
 fn valorant_watch(app: &Arc<App>, tx: &mpsc::Sender<Event>) -> Result<()> {
+    if !valorant_on(app) {
+        return Ok(());
+    }
     let game = app.game.lock().unwrap().clone();
     let mut feed = Feed::default();
     let mut round = Round::default();
@@ -435,8 +437,8 @@ fn valorant_watch(app: &Arc<App>, tx: &mpsc::Sender<Event>) -> Result<()> {
     });
     while valorant_on(app) {
         // The recorder sends four pictures a second.
-        thread::sleep(Duration::from_millis(50));
-        let Some(frame) = app.feed.lock().unwrap().take() else { continue };
+        let (feed_lock, news) = &app.feed;
+        let Some(frame) = news.wait_timeout_while(feed_lock.lock().unwrap(), Duration::from_secs(1), |f| f.is_none()).unwrap().0.take() else { continue };
         // Behind another window this would read a stream or a video, not the game.
         if !game.as_ref().is_some_and(sys::in_front) {
             continue;
@@ -469,15 +471,8 @@ fn valorant_watch(app: &Arc<App>, tx: &mpsc::Sender<Event>) -> Result<()> {
 
 /// Asks a Riot program on this PC.
 fn riot_get(port: u16, path: &str, password: Option<&str>) -> Result<Value> {
-    // Windows ships curl. The password goes through stdin, where other programs cannot see it.
-    // The certificate is self-signed, which is fine for an address that never leaves the PC.
-    let mut c = Command::new("curl");
-    c.args(["-sfk", "--noproxy", "*", "-m", "2", "-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    sys::low_priority(&mut c);
-    let mut child = c.spawn()?;
-    let user = password.map_or(String::new(), |p| format!("user = \"riot:{p}\"\n"));
-    write!(child.stdin.take().unwrap(), "{user}url = \"https://127.0.0.1:{port}{path}\"\n")?;
-    Ok(serde_json::from_slice(&child.wait_with_output()?.stdout)?)
+    let login = password.map_or(String::new(), |p| format!("Authorization: Basic {}\r\n", to_base64(&format!("riot:{p}"))));
+    Ok(serde_json::from_slice(&sys::local_get(port, path, &login)?)?)
 }
 
 // ---------- League of Legends ----------
@@ -643,8 +638,18 @@ fn match_of(presences: &Value, me: &str) -> Option<Match> {
     })
 }
 
+const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn to_base64(s: &str) -> String {
+    let four = |c: &[u8]| {
+        let bits = (0..3).fold(0, |n, i| n << 8 | *c.get(i).unwrap_or(&0) as usize);
+        let used = c.len();
+        (0..4).map(move |i| if i <= used { ABC[bits >> (18 - 6 * i) & 63] as char } else { '=' })
+    };
+    s.as_bytes().chunks(3).flat_map(four).collect()
+}
+
 fn base64(s: &str) -> Option<Vec<u8>> {
-    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let (mut out, mut bits, mut n) = (Vec::new(), 0u32, 0);
     for b in s.trim_end_matches('=').bytes() {
         bits = bits << 6 | ABC.iter().position(|a| *a == b)? as u32;
