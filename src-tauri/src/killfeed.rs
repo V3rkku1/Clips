@@ -162,8 +162,8 @@ fn own_row(yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -
     if count(&t[..split]) >= 20 && count(&r[split..]) >= 14 && count(&r[end - 62..end - 38]) >= 8 {
         let strong: Vec<usize> = (0..split.saturating_sub(30)).filter(|x| yellow_at(*x) >= 7).collect();
         let near = |l: usize| strong.iter().filter(|x| (l..l + PORTRAIT).contains(x)).count();
-        // The frame begins with a solid edge. Flowers and leaves behind a teammate's row are yellow here and there.
-        let solid = |l: usize| (l..).map_while(|x| strong.binary_search(&x).ok().map(|_| yellow_at(x))).sum::<u16>() >= 35;
+        // The frame begins with an edge as high as the row. Flowers, leaves and the lines of a scope behind a teammate's row are lower.
+        let solid = |l: usize| (l..l + 12).filter(|x| yellow_at(*x) >= 17).count() >= 3;
         let edges = strong.iter().copied().filter(|x| !strong.contains(&x.wrapping_sub(1)) && solid(*x));
         let mine = |left: &usize| {
             let text = split.saturating_sub(left + PORTRAIT);
@@ -235,6 +235,12 @@ mod tests {
         for (x, h) in [(144, 7), (155, 8), (163, 14), (165, 15), (167, 13), (169, 9)] {
             fill(&mut img, x, 60, 2, h, YELLOW);
         }
+        assert!(own_rows(&img, W).is_empty());
+
+        // A teammate's kill, the yellow line of a scope ends behind it.
+        let mut img = [90u8, 85, 80].repeat(W * HEIGHT);
+        fill(&mut img, 106, 58, 92, 12, YELLOW);
+        row(&mut img, 54, 198, 368, [TEAL, RED], None);
         assert!(own_rows(&img, W).is_empty());
 
         // Phoenix in his ultimate: a ring in front of his name.

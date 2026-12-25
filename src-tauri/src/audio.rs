@@ -15,8 +15,10 @@ use std::{
 const RATE: u64 = 48_000;
 /// Devices deliver in ~10 ms bursts; this much is queued before a source is heard.
 const CUSHION: usize = 2 * 48 * 40;
-/// More than this means the source clock runs fast or we stalled: skip ahead.
+/// More than this left over after mixing means the source clock runs fast: skip ahead.
 const MAX_QUEUE: usize = 2 * 48 * 200;
+/// Nobody mixes for this long only when ffmpeg hangs. A shorter wait needs every sample afterwards.
+const MAX_STALL: usize = 2 * 48 * 5000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
@@ -34,7 +36,11 @@ pub struct Queue {
 impl Queue {
     pub fn push(&mut self, s: impl Iterator<Item = f32>) {
         self.samples.extend(s);
-        if self.samples.len() > MAX_QUEUE {
+        self.trim(MAX_STALL);
+    }
+
+    fn trim(&mut self, max: usize) {
+        if self.samples.len() > max {
             self.samples.drain(..self.samples.len() - CUSHION);
         }
     }
@@ -54,6 +60,7 @@ impl Queue {
                 out[frame + t * 2 + i % 2] += s * gain;
             }
         }
+        self.trim(MAX_QUEUE);
     }
 }
 
@@ -201,7 +208,17 @@ mod tests {
         let mut out = vec![0.0; 12];
         q.mix_into(&mut out, 1.0, 2, Some(2));
         assert_eq!(out, [0.5, 0.5, 0.0, 0.0, 0.5, 0.5].repeat(2));
+        // ffmpeg took no sound for 400 ms: all of it is due at once, none may be missing.
+        let mut q = Queue::default();
+        q.push(std::iter::repeat_n(0.5, CUSHION + MAX_QUEUE * 2));
+        let mut out = vec![0.0; MAX_QUEUE * 2];
+        q.mix_into(&mut out, 1.0, 0, None);
+        assert!(out.iter().all(|s| *s == 0.5));
+        // A source that runs ahead is cut back.
         q.push(std::iter::repeat_n(0.5, MAX_QUEUE * 2));
+        q.mix_into(&mut [0.0; 2], 1.0, 0, None);
+        assert_eq!(q.samples.len(), CUSHION);
+        q.push(std::iter::repeat_n(0.5, MAX_STALL));
         assert_eq!(q.samples.len(), CUSHION);
     }
 
