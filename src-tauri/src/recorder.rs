@@ -287,6 +287,8 @@ struct Session {
     spec: Spec,
     child: Child,
     reader: JoinHandle<()>,
+    /// Ends when ffmpeg does, or when the PC was asleep.
+    sound: JoinHandle<()>,
     got_data: Arc<AtomicBool>,
     stderr: Arc<Mutex<String>>,
 }
@@ -303,7 +305,7 @@ impl Session {
             .spawn()
             .context("ffmpeg did not start")?;
         sys::gpu_priority(&child);
-        audio::start(app.clone(), child.stdin.take().unwrap(), t0, spec.tracks.clone());
+        let sound = audio::start(app.clone(), child.stdin.take().unwrap(), t0, spec.tracks.clone());
 
         let stderr = Arc::new(Mutex::new(String::new()));
         let (log, err) = (stderr.clone(), child.stderr.take().unwrap());
@@ -324,7 +326,7 @@ impl Session {
             }
             app.ring.lock().unwrap().end_session(Instant::now());
         });
-        Ok(Session { spec, child, reader, got_data, stderr })
+        Ok(Session { spec, child, reader, sound, got_data, stderr })
     }
 
     fn stop(mut self) {
@@ -424,6 +426,11 @@ pub fn supervise(app: Arc<App>) {
             s.stop();
         }
 
+        // Back from sleep: start over.
+        if session.as_ref().is_some_and(|s| s.sound.is_finished() && s.got_data.load(Ordering::Relaxed)) {
+            session.take().into_iter().for_each(Session::stop);
+        }
+
         if session.as_ref().map(|s| &s.spec) != wanted.as_ref() {
             session.take().into_iter().for_each(Session::stop);
             if let Some(w) = &wanted
@@ -474,7 +481,7 @@ pub fn supervise(app: Arc<App>) {
             s.encoder = enc.map_or("", |e| e.0).into();
             s.height = live.map_or(0, |s| s.spec.h);
             s.gpu = enc.is_some_and(|e| e.1);
-            s.error = error.clone();
+            s.error = error.clone().or_else(|| app.key_error.lock().unwrap().clone());
         });
 
         // Whole sessions start once for each game: stopped by hand they stay stopped.
@@ -548,6 +555,9 @@ pub fn save_clip(app: &App, seconds: f32, label: &str) -> Result<PathBuf> {
     if chunks.is_empty() {
         bail!("Nothing to clip yet. Open a game, or turn on desktop capture in Settings.");
     }
+    // Two in the same second would get the same name, and write into one file.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let path = library::new_file(app, "Clips", label, "mp4")?;
     remux(|w| chunks.iter().try_for_each(|c| c.write_to(w)), &path, &labels)?;
     Ok(path)

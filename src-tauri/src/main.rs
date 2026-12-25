@@ -50,6 +50,8 @@ pub struct App {
     pub map: Mutex<(&'static str, Option<String>)>,
     /// Kills and other events the games reported lately, shown on the replay strip.
     pub marks: Mutex<VecDeque<(Instant, String)>>,
+    /// A hotkey that another program has.
+    pub key_error: Mutex<Option<String>>,
     /// Newest picture of the kill feed, until someone has looked at it.
     pub feed: (Mutex<Option<Picture>>, Condvar),
 }
@@ -254,23 +256,28 @@ fn allow_folder(app: &App, cfg: &Config) {
     let _ = scope.allow_directory(app.cache.join("icons"), true);
 }
 
+/// One key that is taken does not keep the others from working.
 fn bind_hotkeys(app: &Arc<App>, cfg: &Config) -> Reply<()> {
     let keys = app.handle.global_shortcut();
     keys.unregister_all().map_err(text)?;
+    let mut taken = None;
     for (key, action) in [(&cfg.hotkeys.clip, "clip"), (&cfg.hotkeys.long, "long"), (&cfg.hotkeys.screenshot, "screenshot"), (&cfg.hotkeys.record, "record"), (&cfg.hotkeys.bookmark, "bookmark")] {
         if key.is_empty() {
             continue;
         }
         let a = app.clone();
-        keys.on_shortcut(key.as_str(), move |_, _, e| {
+        let bound = keys.on_shortcut(key.as_str(), move |_, _, e| {
             if e.state == ShortcutState::Pressed {
                 let a = a.clone();
                 thread::spawn(move || act(&a, action));
             }
-        })
-        .map_err(|e| format!("{key} cannot be used: {e}"))?;
+        });
+        if let Err(e) = bound {
+            taken.get_or_insert(format!("{key} cannot be used: {e}"));
+        }
     }
-    Ok(())
+    *app.key_error.lock().unwrap() = taken.clone();
+    taken.map_or(Ok(()), Err)
 }
 
 #[tauri::command(async)]
@@ -500,13 +507,12 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         recording: Default::default(),
         map: Default::default(),
         marks: Default::default(),
+        key_error: Default::default(),
         feed: Default::default(),
     });
     app.manage(shared.clone());
     allow_folder(&shared, &cfg);
-    if let Err(e) = bind_hotkeys(&shared, &cfg) {
-        shared.set_status(|s| s.error = Some(e));
-    }
+    let _ = bind_hotkeys(&shared, &cfg); // the window shows what went wrong
     if cfg.cs2_on {
         let _ = setup_cs2(); // no CS2 installed is fine
     }

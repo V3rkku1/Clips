@@ -199,13 +199,13 @@ fn cs2_listen(app: &App, tx: mpsc::Sender<Event>) -> Result<()> {
     let mut end = Cs2End::default();
     for stream in listener.incoming().flatten() {
         let Ok(state) = read_post(stream) else { continue };
-        let events = cs2_events(&mut last, &state);
+        let now = Instant::now();
+        let events = cs2_events(&mut last, &state, now);
         *app.map.lock().unwrap() = (CS2, state["map"]["name"].as_str().map(map_name));
         let normal = app.cfg.read().unwrap().arcade || !cs2_arcade(&state["map"]);
         if let Some(recap) = end.see(&state).filter(|_| normal) {
             matches::add(app, recap);
         }
-        let now = Instant::now();
         let events: Vec<_> = events.into_iter().filter_map(|id| kills.named(id, now)).collect();
         events.iter().for_each(|e| app.mark(e.0, now));
         let weapon = last.as_ref().and_then(|s| s.weapon.clone());
@@ -252,6 +252,11 @@ fn cs2_arcade(map: &Value) -> bool {
             .any(|m| map["mode"] == *m)
 }
 
+/// Modes without rounds, or not yet: you are back seconds after a death.
+fn cs2_respawns(map: &Value) -> bool {
+    map["phase"] == "warmup" || map["mode"] == "deathmatch" || map["mode"] == "gungameprogressive"
+}
+
 const CS2: &str = "Counter-Strike 2";
 
 /// Waits for the end of a match.
@@ -285,6 +290,10 @@ impl Cs2End {
 #[derive(Clone, Default)]
 pub struct Cs2 {
     kills: u64,
+    /// Of the whole match.
+    all_kills: u64,
+    /// Streaks where you respawn.
+    streak: Round,
     headshots: u64,
     deaths: u64,
     mvps: u64,
@@ -302,7 +311,7 @@ fn map_name(id: &str) -> String {
     }
 }
 
-fn capital(w: &str) -> String {
+pub fn capital(w: &str) -> String {
     let mut c = w.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
@@ -344,7 +353,7 @@ fn weapon_name(w: &Value) -> Option<String> {
     })
 }
 
-pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
+pub fn cs2_events(last: &mut Option<Cs2>, v: &Value, at: Instant) -> Vec<&'static str> {
     let me = &v["player"];
     // While dead, `player` is whoever is being spectated.
     if me["steamid"].is_null() || me["steamid"] != v["provider"]["steamid"] {
@@ -356,17 +365,34 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
         return vec![];
     }
     let n = |p: &str| me.pointer(p).and_then(Value::as_u64).unwrap_or(0);
-    let now = Cs2 {
+    let mut now = Cs2 {
         kills: n("/state/round_kills"),
+        all_kills: n("/match_stats/kills"),
+        streak: last.as_ref().map_or_else(Default::default, |s| s.streak.clone()),
         headshots: n("/state/round_killhs"),
         deaths: n("/match_stats/deaths"),
         mvps: n("/match_stats/mvps"),
         over: v["map"]["phase"] == "gameover",
         weapon: me["weapons"].as_object().and_then(|w| w.values().find_map(weapon_name)),
     };
-    let Some(old) = last.replace(now.clone()) else { return vec![] };
+    let Some(old) = last.clone() else {
+        *last = Some(now);
+        return vec![];
+    };
     // The counters start over every round.
-    let (kills, headshots) = if now.kills < old.kills { (0, 0) } else { (old.kills, old.headshots) };
+    let (mut kills, headshots) = if now.kills < old.kills { (0, 0) } else { (old.kills, old.headshots) };
+    let mut out = Vec::new();
+    if cs2_respawns(&v["map"]) {
+        // No rounds: they would count up forever.
+        let new = now.all_kills.saturating_sub(old.all_kills);
+        out.extend((0..new).flat_map(|_| now.streak.event(true, None, true, at)));
+        now.kills = now.streak.kills;
+        kills = now.kills.saturating_sub(new);
+    } else {
+        out.extend((kills..now.kills).map(|_| "kill"));
+        out.extend(multi(kills, now.kills));
+    }
+    *last = Some(now.clone());
     // Name a gun only if it got every kill so far; switching guns between kills must not count.
     if let Some(s) = last
         && kills > 0
@@ -374,10 +400,7 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
     {
         s.weapon = if now.kills == kills { old.weapon.clone() } else { None };
     }
-    let mut out = Vec::new();
     if now.kills > kills {
-        out.extend((kills..now.kills).map(|_| "kill"));
-        out.extend(multi(kills, now.kills));
         if now.headshots > headshots {
             out.push("headshot");
         }
@@ -387,6 +410,9 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value) -> Vec<&'static str> {
         }
     }
     if now.deaths > old.deaths {
+        if let Some(s) = last {
+            s.streak.event(false, None, true, at);
+        }
         out.push("death");
     }
     if now.mvps > old.mvps {
@@ -456,7 +482,7 @@ fn valorant_watch(app: &Arc<App>, tx: &mpsc::Sender<Event>) -> Result<()> {
                 *app.map.lock().unwrap() = (VALORANT, live.map);
             }
             let changed = scores.lock().unwrap().see(live.score, Instant::now());
-            let events: Vec<_> = round.event(kill, changed, respawns(live.mode), at).into_iter().filter_map(|id| kills.named(id, at)).collect();
+            let events: Vec<_> = round.event(kill, changed, live.respawns, at).into_iter().filter_map(|id| kills.named(id, at)).collect();
             events.iter().for_each(|e| app.mark(e.0, at));
             if cfg.valorant_in(live.mode) {
                 for (id, first) in events {
@@ -567,6 +593,8 @@ fn lol_events(last: &mut Option<u64>, me: &str, v: &Value) -> Vec<&'static str> 
 struct Match {
     /// As in `Config::valorant_modes`, empty when unknown or a custom game.
     mode: &'static str,
+    /// No rounds: you are back seconds after a death.
+    respawns: bool,
     menus: bool,
     /// Rounds won by each team, so it changes exactly once a round.
     score: Option<(u64, u64)>,
@@ -634,6 +662,7 @@ fn match_of(presences: &Value, me: &str) -> Option<Match> {
     let score = |key| find(&private, key).and_then(Value::as_u64);
     Some(Match {
         mode: if text("provisioningFlow") == "ShootingRange" { "other" } else { valorant_mode(text("queueId")) },
+        respawns: ["deathmatch", "hurm", "ggteam", "snowball"].contains(&text("queueId")), // the last two: Escalation, Snowball Fight
         menus: text("sessionLoopState") == "MENUS",
         score: score("partyOwnerMatchScoreAllyTeam").zip(score("partyOwnerMatchScoreEnemyTeam")),
         map: valorant_map(text("matchMap")),
@@ -678,11 +707,6 @@ fn valorant_mode(queue: &str) -> &'static str {
     }
 }
 
-/// Modes without rounds: you are back seconds after a death.
-fn respawns(mode: &str) -> bool {
-    ["deathmatch", "hurm"].contains(&mode)
-}
-
 /// Where you respawn, kills further apart than this are no streak.
 const RESPAWN_GAP: Duration = Duration::from_secs(10);
 
@@ -711,7 +735,7 @@ impl Scores {
 }
 
 /// Counts the kills of one round.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Round {
     kills: u64,
     dead: bool,
@@ -828,18 +852,42 @@ mod tests {
     #[test]
     fn cs2_round() {
         let mut s = None;
-        assert!(cs2_events(&mut s, &state(2, 0, 0, "Rifle")).is_empty(), "joining mid-round is not a double");
-        assert_eq!(cs2_events(&mut s, &state(3, 1, 0, "Rifle")), ["kill", "triple", "headshot"]);
-        assert!(cs2_events(&mut s, &state(3, 1, 0, "Rifle")).is_empty());
+        assert!(cs2_events(&mut s, &state(2, 0, 0, "Rifle"), Instant::now()).is_empty(), "joining mid-round is not a double");
+        assert_eq!(cs2_events(&mut s, &state(3, 1, 0, "Rifle"), Instant::now()), ["kill", "triple", "headshot"]);
+        assert!(cs2_events(&mut s, &state(3, 1, 0, "Rifle"), Instant::now()).is_empty());
         let mut other = state(5, 0, 9, "Rifle");
         other["player"]["steamid"] = json!("2");
-        assert!(cs2_events(&mut s, &other).is_empty(), "spectated player");
-        assert_eq!(cs2_events(&mut s, &state(5, 1, 1, "Knife")), ["kill", "kill", "quad", "ace", "knife", "death"]);
-        assert!(cs2_events(&mut s, &state(0, 0, 1, "Rifle")).is_empty(), "new round");
-        assert_eq!(cs2_events(&mut s, &state(1, 0, 1, "Rifle")), ["kill"]);
+        assert!(cs2_events(&mut s, &other, Instant::now()).is_empty(), "spectated player");
+        assert_eq!(cs2_events(&mut s, &state(5, 1, 1, "Knife"), Instant::now()), ["kill", "kill", "quad", "ace", "knife", "death"]);
+        assert!(cs2_events(&mut s, &state(0, 0, 1, "Rifle"), Instant::now()).is_empty(), "new round");
+        assert_eq!(cs2_events(&mut s, &state(1, 0, 1, "Rifle"), Instant::now()), ["kill"]);
         let mut over = state(1, 0, 1, "Rifle");
         over["map"]["phase"] = json!("gameover");
-        assert_eq!(cs2_events(&mut s, &over), ["win"]);
+        assert_eq!(cs2_events(&mut s, &over, Instant::now()), ["win"]);
+    }
+
+    #[test]
+    fn cs2_deathmatch() {
+        let t = Instant::now();
+        let mut s = None;
+        let mut see = |all: u64, deaths, secs| {
+            // One endless round: its counter never starts over.
+            let mut v = state(all, 0, deaths, "Rifle");
+            v["map"]["mode"] = json!("deathmatch");
+            v["player"]["match_stats"]["kills"] = json!(all);
+            v["player"]["weapons"]["weapon_0"]["name"] = json!("weapon_ak47");
+            let events = cs2_events(&mut s, &v, t + Duration::from_secs(secs));
+            (events, s.as_ref().unwrap().weapon.is_some())
+        };
+        assert!(see(7, 3, 0).0.is_empty(), "joined");
+        assert_eq!(see(8, 3, 1).0, ["kill"]);
+        assert_eq!(see(9, 3, 4), (vec!["kill", "double"], true));
+        assert!(see(9, 3, 5).0.is_empty());
+        assert_eq!(see(9, 4, 6).0, ["death"]);
+        assert_eq!(see(10, 4, 9).0, ["kill"], "a death ends the streak");
+        assert_eq!(see(12, 4, 12).0, ["kill", "double", "kill", "triple"]);
+        assert_eq!(see(13, 4, 40), (vec!["kill"], true), "a pause");
+        assert_eq!([(14, 43), (15, 46), (16, 49), (17, 52), (18, 55)].map(|(k, s)| *see(k, 4, s).0.last().unwrap()), ["double", "triple", "quad", "ace", "kill"]);
     }
 
     #[test]
@@ -848,7 +896,7 @@ mod tests {
         let mut play = |kills, gun: &str| {
             let mut v = state(kills, 0, 0, "Rifle");
             v["player"]["weapons"]["weapon_0"]["name"] = json!(gun);
-            cs2_events(&mut s, &v);
+            cs2_events(&mut s, &v, Instant::now());
             s.as_ref().unwrap().weapon.clone()
         };
         play(0, "weapon_glock");
@@ -933,7 +981,7 @@ mod tests {
             {"puuid": "friend", "product": "valorant", "private": "eyJxdWV1ZUlkIjoiY29tcGV0aXRpdmUifQ=="},
             {"puuid": "me", "product": "league_of_legends", "private": ""},
             {"puuid": "me", "product": "valorant", "private": "eyJtYXRjaFByZXNlbmNlRGF0YSI6eyJxdWV1ZUlkIjoiaHVybSJ9fQ=="}]});
-        assert_eq!(match_of(&p, "me").unwrap(), Match { mode: "hurm", ..Default::default() });
+        assert_eq!(match_of(&p, "me").unwrap(), Match { mode: "hurm", respawns: true, ..Default::default() });
         assert_eq!(match_of(&p, "friend").unwrap(), Match { mode: "competitive", ..Default::default() });
         assert_eq!(match_of(&p, "nobody"), None);
         // {"matchPresenceData":{"sessionLoopState":"INGAME","queueId":"competitive","matchMap":"/Game/Maps/Triad/Triad"},"partyPresenceData":{"partyOwnerMatchScoreAllyTeam":4,"partyOwnerMatchScoreEnemyTeam":7}}
@@ -967,7 +1015,7 @@ mod tests {
     #[test]
     fn valorant_end_of_match() {
         let cfg = &Config::default().clamp();
-        let m = |menus, dm, score| Match { menus, mode: if dm { "deathmatch" } else { "competitive" }, score, map: valorant_map("/Game/Maps/Juliett/Juliett") };
+        let m = |menus, dm, score| Match { menus, mode: if dm { "deathmatch" } else { "competitive" }, score, respawns: dm, map: valorant_map("/Game/Maps/Juliett/Juliett") };
         let mut playing = None;
         assert_eq!(valorant_end(&mut playing, m(true, false, Some((13, 9))), cfg), None, "an old score in the menus");
         assert_eq!(valorant_end(&mut playing, m(false, false, Some((12, 9))), cfg), None);

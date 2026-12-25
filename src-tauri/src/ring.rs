@@ -252,33 +252,4 @@ mod tests {
         r.end_session(now);
         assert_eq!(bytes(&r.last(Duration::from_secs(99), now)).len(), PACKET * (2 + 4 * 2 + 1));
     }
-
-    /// Measuring only, removed again.
-    #[cfg(windows)]
-    #[test]
-    fn zz_disk() {
-        use std::process::{Command, Stdio};
-        let noise: Vec<u8> = (0..10_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
-        for kind in ["idle", "memory", "resting", "idle again"] {
-            let disk = Command::new("typeperf").args([r"\PhysicalDisk(_Total)\Disk Write Bytes/sec", r"\Memory\Available MBytes", r"\Memory\Modified Page List Bytes", r"\Memory\Pages Output/sec", "-sc", "16"]).stdout(Stdio::piped()).spawn().unwrap();
-            let mut mem = vec![];
-            for n in 0..18 {
-                if kind == "memory" || kind == "resting" {
-                    mem.push(noise.clone());
-                }
-                if kind == "resting" {
-                    sys::rest(&mem[n]);
-                }
-                std::thread::sleep(Duration::from_secs(1));
-            }
-            let me = Command::new("powershell").args(["-NoProfile", "-Command", &format!("$p = Get-Process -Id {}; '{{0:n0}} MB private, {{1:n0}} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB)", std::process::id())]).output().unwrap();
-            let t = Instant::now();
-            let sum: u64 = mem.iter().flatten().map(|b| *b as u64).sum();
-            let read = t.elapsed();
-            let out = String::from_utf8_lossy(&disk.wait_with_output().unwrap().stdout).into_owned();
-            let row = |n: usize| out.lines().filter_map(|l| l.split('"').nth(1 + 2 * n)?.parse::<f64>().ok()).collect::<Vec<_>>();
-            let short = |n: usize, by: f64| row(n).iter().map(|r| (r / by).round() / 10.0).collect::<Vec<_>>();
-            println!("ZZ {kind}: {} | read again in {read:?} ({sum}) | disk MB/s {:?} | free MB {:?} | modified MB {:?} | paged out/s {:?}", String::from_utf8_lossy(&me.stdout).trim(), short(1, 1e5), short(2, 0.1), short(3, 1e5), short(4, 0.1));
-        }
-    }
 }

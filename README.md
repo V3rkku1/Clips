@@ -45,7 +45,7 @@ Videos/Clips/
 
 - **League of Legends** reports events through Riot's official Live Client Data API on your PC. Nothing to set up.
 
-- **Deathmatch, warmup and arcade modes** make no auto clips unless you turn them on in Settings. For VALORANT you pick each mode; the Riot Client on your PC is asked which one it is. If it does not answer, the play is clipped. In Deathmatch and Team Deathmatch a streak ends when you die or make no kill for 10 s.
+- **Deathmatch, warmup and arcade modes** make no auto clips unless you turn them on in Settings. For VALORANT you pick each mode; the Riot Client on your PC is asked which one it is. If it does not answer, the play is clipped. In deathmatch modes of both games a streak ends when you die or make no kill for 10 s.
 
 ## Albums
 

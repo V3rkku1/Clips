@@ -4,9 +4,20 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **CS2 auto clips:** start Clips once, then restart CS2.
 
-**VALORANT auto clips:** work by themselves, no name needed. Keep the kill feed visible. Deathmatch and other arcade modes are off until you turn them on in Settings.
+**VALORANT auto clips:** work by themselves, no name needed. Keep the kill feed visible. Pick the game modes in Settings > Auto clips. Deathmatch and arcade modes are off at first.
 
 **League of Legends auto clips:** work by themselves.
+
+**New in 0.15**
+- VALORANT: choose which game modes make auto clips: Competitive, Unrated, Swiftplay, Spike Rush, Deathmatch, Team Deathmatch, others
+- Deathmatch in VALORANT and CS2: auto clips no longer stop after your first death or your fifth kill. A streak ends when you die, or after 10 seconds without a kill
+- Lighter while you play: the replay gives its memory back when a game needs it, and Riot programs are asked without starting helper programs
+- Fixed: "Triple Kill" for two kills, because a teammate's kill in front of yellow leaves or the lines of a scope looked like yours
+- Fixed: short gaps in the sound of clips
+- Fixed: two clips in the same second wrote into one file
+- Fixed: when another program used one of your hotkeys, the others did not work either, and the message was gone after a second
+- Fixed: Clips could run out of memory when the PC woke from sleep with a game open
+- Fixed: the Games settings stayed empty when a program's name began with a letter like Ö
 
 **New in 0.14**
 - Review: Home shows how many clips are new. Go through them one by one: Enter keeps a clip, Del deletes it. A clip stays new until you have watched it

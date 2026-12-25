@@ -158,12 +158,18 @@ fn reconcile(sources: &mut Vec<Source>, wanted: Vec<Wanted>) {
 }
 
 /// Feeds ffmpeg until the pipe closes: the mix, then each of `tracks`, interleaved. Sample 0 is played at `t0`.
-pub fn start(app: Arc<App>, mut pipe: ChildStdin, t0: Instant, tracks: Vec<String>) {
+pub fn start(app: Arc<App>, mut pipe: ChildStdin, t0: Instant, tracks: Vec<String>) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut sources = Vec::new();
         let mut written = 0;
+        let mut alive = t0;
         let mut next_check = t0;
         loop {
+            // The PC was asleep. Hours of silence would be due at once, gigabytes of it: end, and the recorder starts over.
+            if alive.elapsed() > Duration::from_secs(60) {
+                return;
+            }
+            alive = Instant::now();
             if Instant::now() >= next_check {
                 next_check = Instant::now() + Duration::from_secs(2);
                 let cfg = app.cfg.read().unwrap().clone();
@@ -186,7 +192,7 @@ pub fn start(app: Arc<App>, mut pipe: ChildStdin, t0: Instant, tracks: Vec<Strin
             }
             thread::sleep(Duration::from_millis(20));
         }
-    });
+    })
 }
 
 #[cfg(test)]

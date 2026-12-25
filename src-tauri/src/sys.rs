@@ -384,8 +384,7 @@ mod win {
 
     fn program(pid: u32) -> Option<Program> {
         let path = PathBuf::from(exe_path(pid)?);
-        let name = path.file_stem()?.to_string_lossy().into_owned();
-        let name = name[..1.min(name.len())].to_uppercase() + name.get(1..).unwrap_or("");
+        let name = crate::autoclip::capital(&path.file_stem()?.to_string_lossy());
         Some(Program { exe: path.file_name()?.to_string_lossy().to_lowercase(), name })
     }
 
