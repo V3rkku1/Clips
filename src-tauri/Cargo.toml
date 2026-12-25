@@ -1,6 +1,6 @@
 [package]
 name = "clips"
-version = "0.11.4"
+version = "0.12.0"
 edition = "2024"
 
 [build-dependencies]
@@ -41,3 +41,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# Reads the kill feed four times a second while a game runs.
+[profile.release.package.clips]
+opt-level = 3

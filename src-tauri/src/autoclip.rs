@@ -511,8 +511,16 @@ fn valorant_match() -> Result<Match> {
     let [_, _, port, password, ..] = lock.trim().split(':').collect::<Vec<_>>()[..] else { bail!("unknown lockfile") };
     let port: u16 = port.parse()?;
     let get = |path: &str| riot_get(port, path, Some(password));
-    let me = get("/chat/v1/session")?["puuid"].as_str().context("not signed in")?.to_string();
-    match_of(&get("/chat/v4/presences")?, &me).context("no match in presence")
+    // Who is signed in stays the same for hours. Asked again when that account is in no match.
+    static ME: Mutex<Option<(String, String)>> = Mutex::new(None);
+    let known = ME.lock().unwrap().take().filter(|m| m.0 == lock);
+    let me = match known {
+        Some(m) => m.1,
+        None => get("/chat/v1/session")?["puuid"].as_str().context("not signed in")?.to_string(),
+    };
+    let found = match_of(&get("/chat/v4/presences")?, &me).context("no match in presence")?;
+    *ME.lock().unwrap() = Some((lock, me));
+    Ok(found)
 }
 
 /// The list holds friends too; the details are base64 JSON whose layout moves between patches.

@@ -21,6 +21,29 @@ defaults:
   run:
     working-directory: src-tauri
 jobs:
+  # Takes a few minutes, but only after its script changed or when nobody built anything for a week.
+  ffmpeg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=ffmpeg-$(sha256sum scripts/build-ffmpeg.sh | cut -c1-20)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: src-tauri/bin/ffmpeg-x86_64-pc-windows-msvc.exe
+          key: ${{ steps.key.outputs.key }}
+          enableCrossOsArchive: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q g++-mingw-w64-x86-64-posix nasm cmake pkg-config zstd
+          scripts/build-ffmpeg.sh
   ui:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -32,6 +55,7 @@ jobs:
       - run: npm install --no-save --no-package-lock playwright@1 && npx playwright install --with-deps --only-shell chromium
       - run: node --test ui.cjs
   test:
+    needs: ffmpeg
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -40,7 +64,12 @@ jobs:
         with:
           workspaces: src-tauri
           cache-on-failure: true
-      - run: ../scripts/get-ffmpeg.ps1
+      - uses: actions/cache/restore@v4
+        with:
+          path: src-tauri/bin/ffmpeg-x86_64-pc-windows-msvc.exe
+          key: ${{ needs.ffmpeg.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
       - name: Test
         run: |
           Copy-Item bin/ffmpeg-x86_64-pc-windows-msvc.exe "$env:RUNNER_TEMP/ffmpeg.exe"
@@ -48,6 +77,7 @@ jobs:
           cargo test --no-run
           cargo test -- --nocapture
   build:
+    needs: ffmpeg
     runs-on: windows-latest
     permissions:
       contents: write # for the draft release
@@ -58,7 +88,12 @@ jobs:
         with:
           workspaces: src-tauri
           cache-on-failure: true
-      - run: ../scripts/get-ffmpeg.ps1
+      - uses: actions/cache/restore@v4
+        with:
+          path: src-tauri/bin/ffmpeg-x86_64-pc-windows-msvc.exe
+          key: ${{ needs.ffmpeg.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
       - name: Build installer
         run: npx --yes @tauri-apps/cli@2 build
       - name: Play stand-in games against the real app

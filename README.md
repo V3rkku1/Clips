@@ -49,8 +49,15 @@ Videos/Clips/
 
 ## Develop
 
+Build ffmpeg once, on Ubuntu 24.04 or in WSL (5 minutes, the packages it needs are listed in the script):
+
+```bash
+bash scripts/build-ffmpeg.sh
+```
+
+Then on Windows:
+
 ```powershell
-scripts/get-ffmpeg.ps1
 cd src-tauri
 cargo test
 npx @tauri-apps/cli@2 dev
@@ -58,4 +65,4 @@ npx @tauri-apps/cli@2 dev
 
 `src-tauri/src`: `recorder` (ffmpeg, buffer to file), `ring` (replay buffer), `audio` (mixer), `autoclip` (game events), `library` (files), `sys` (all Windows calls, with stand-ins elsewhere so everything else also runs on Linux). `ui` is plain HTML, CSS and JS.
 
-The installer bundles [ffmpeg](https://ffmpeg.org) (GPL v3 build by gyan.dev) as a separate program.
+The installer bundles [ffmpeg](https://ffmpeg.org) 8.1 (GPL v2 or later) as a separate program. `scripts/build-ffmpeg.sh` builds it from the original sources with only the parts Clips uses.

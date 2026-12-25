@@ -218,7 +218,7 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64, fe
         let ([x, y, w, h], width) = killfeed::area(s.src.w, s.src.h);
         let [sy, sh] = killfeed::strip(s.src.h);
         screen += ",split[feed0][main];[main]null";
-        extra += &format!(";[feed0]fps=4,{}split[a][b];[a]crop={w}:{h}:{x}:{y},scale={width}:{}:flags=lanczos[a];[b]crop={w}:{sh}:0:{sy},scale={width}:{}:flags=lanczos[b];[a][b]vstack,format=rgb24[feed]", download(), killfeed::HEIGHT, killfeed::PICTURE - killfeed::HEIGHT);
+        extra += &format!(";[feed0]fps=4,{}split[a][b];[a]crop={w}:{h}:{x}:{y},scale={width}:{}:flags=bilinear:threads=1[a];[b]crop={w}:{sh}:0:{sy},scale={width}:{}:flags=bilinear:threads=1[b];[a][b]vstack,format=rgb24[feed]", download(), killfeed::HEIGHT, killfeed::PICTURE - killfeed::HEIGHT);
     }
     // The mix is the first track, because that is the one players and web sites use.
     let sounds = 1 + s.tracks.len();
@@ -246,7 +246,7 @@ fn capture_command(s: &Spec, enc: &Encoder, audio_start: f64, ts_offset: f64, fe
         "-g", &fps.to_string(), // one keyframe a second: clips start within 1 s of the request
         "-bf", "0",
         "-bsf:v", "dump_extra=freq=keyframe",
-        "-c:a", "aac", "-b:a", "128k", "-b:a:0", "192k",
+        "-c:a", "aac", "-aac_coder", "fast", "-b:a", "128k", "-b:a:0", "192k", // half the work of the default, as close to the original
         "-output_ts_offset", &format!("{ts_offset:.3}"),
         "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1",
         "-f", "mpegts", "pipe:1",
