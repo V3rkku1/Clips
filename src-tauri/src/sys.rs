@@ -77,8 +77,7 @@ mod win {
         cell::RefCell,
         collections::{BTreeSet, VecDeque},
         ffi::c_void,
-        fs::File,
-        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt},
+        os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt},
         path::{Path, PathBuf},
         process::{Child, Command},
         sync::{
@@ -90,7 +89,7 @@ mod win {
     use windows::{
         Wdk::Graphics::Direct3D::{D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL, D3DKMTSetProcessSchedulingPriorityClass},
         Win32::{
-            Storage::FileSystem::{FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE, GetDiskFreeSpaceExW},
+            Storage::FileSystem::GetDiskFreeSpaceExW,
             Foundation::{COLORREF, CloseHandle, GlobalFree, HANDLE, HWND, LPARAM, POINT, RECT},
             Graphics::{
                 Dxgi::{CreateDXGIFactory1, IDXGIFactory1},
@@ -109,7 +108,7 @@ mod win {
             System::{
                 DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
                 Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
-                Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+                Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock, VirtualUnlock},
                 Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
                 Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
             },
@@ -128,9 +127,9 @@ mod win {
         Some(free)
     }
 
-    /// Gone as soon as it is closed, also after a crash. Until then Windows keeps it in memory that nobody needs, and writes it to the disk only when that runs out.
-    pub fn temp_file(path: &Path) -> std::io::Result<File> {
-        File::options().read(true).write(true).create_new(true).attributes(FILE_ATTRIBUTE_TEMPORARY.0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0).open(path)
+    /// Takes memory that nobody will read for a while out of our working set. It stays in RAM while there is some to spare, and is the first to go when a game needs it.
+    pub fn rest(data: &[u8]) {
+        let _ = unsafe { VirtualUnlock(data.as_ptr().cast(), data.len()) }; // always "fails" with ERROR_NOT_LOCKED, that is the documented way
     }
 
     /// Asks a Riot program on this PC. Its certificate is self-signed, which is fine for an address that never leaves the PC.
@@ -584,7 +583,6 @@ mod stub {
     };
     use anyhow::{Result, bail};
     use std::{
-        fs::File,
         path::{Path, PathBuf},
         process::Command,
         sync::{
@@ -597,11 +595,7 @@ mod stub {
     pub fn disk_free(_: &Path) -> Option<u64> {
         None
     }
-    pub fn temp_file(path: &Path) -> std::io::Result<File> {
-        let f = File::options().read(true).write(true).create_new(true).open(path)?;
-        std::fs::remove_file(path)?;
-        Ok(f)
-    }
+    pub fn rest(_: &[u8]) {}
     pub fn local_get(_: u16, _: &str, _: &str) -> Result<Vec<u8>> {
         bail!("only on Windows")
     }

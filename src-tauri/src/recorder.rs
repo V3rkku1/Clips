@@ -16,6 +16,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Above this the buffer lives on disk instead of in memory.
+const MAX_MEMORY: u64 = 1 << 30;
+
 /// Part of a monitor to capture, in physical pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Source {
@@ -336,7 +339,6 @@ pub fn supervise(app: Arc<App>) {
     let spill = app.cache.join("buffer");
     let _ = std::fs::remove_dir_all(&spill); // our own leftovers from a crash
     let _ = std::fs::create_dir_all(&spill);
-    app.ring.lock().unwrap().dir = spill;
     let mut session: Option<Session> = None;
     let mut shape = None;
     let mut encoder = 0;
@@ -381,6 +383,7 @@ pub fn supervise(app: Arc<App>) {
             w.feed = autoclip::valorant_on(&app) && !NO_FEED.load(Ordering::Relaxed);
             w.away = seen.elapsed() > AWAY;
         }
+        let bitrate = wanted.as_ref().map_or(0, |w| w.bitrate);
 
         // Capture died: resolution change, GPU driver reset, or an encoder this PC does not have.
         if let Some(s) = &mut session
@@ -452,7 +455,12 @@ pub fn supervise(app: Arc<App>) {
             }
         }
 
-        app.ring.lock().unwrap().keep = Duration::from_secs(cfg.buffer_seconds() as u64);
+        let seconds = cfg.buffer_seconds() as u64;
+        {
+            let mut ring = app.ring.lock().unwrap();
+            ring.keep = Duration::from_secs(seconds);
+            ring.spill = (bitrate / 8 * seconds > MAX_MEMORY).then(|| spill.clone());
+        }
         let live = session.as_ref().filter(|s| s.got_data.load(Ordering::Relaxed));
         if let Some(s) = live {
             error = NO_FEED.load(Ordering::Relaxed).then(|| "VALORANT auto clips are off: this GPU cannot read the kill feed. Restart Clips to try again.".to_string());

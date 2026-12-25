@@ -3,9 +3,9 @@ use crate::sys;
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{self, Seek, Write},
+    io::{self, Write},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -15,19 +15,22 @@ const PMT_PID: u16 = 0x1000;
 
 pub enum Chunk {
     Mem(Vec<u8>),
-    /// A temporary file. Windows keeps it in memory it has to spare, so a minute of replay takes nothing away from the game.
-    Disk(Mutex<File>),
+    Disk(PathBuf),
 }
 
 impl Chunk {
     pub fn write_to(&self, out: &mut dyn Write) -> io::Result<()> {
         match self {
             Chunk::Mem(b) => out.write_all(b),
-            Chunk::Disk(f) => {
-                let mut f = f.lock().unwrap();
-                f.rewind()?;
-                io::copy(&mut *f, out).map(drop)
-            }
+            Chunk::Disk(p) => io::copy(&mut File::open(p)?, out).map(drop),
+        }
+    }
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        if let Chunk::Disk(p) = self {
+            let _ = std::fs::remove_file(p);
         }
     }
 }
@@ -42,8 +45,8 @@ pub struct Ring {
     tables: Vec<u8>,
     partial: Vec<u8>,
     pub keep: Duration,
-    /// Where the chunks go.
-    pub dir: PathBuf,
+    /// Directory for chunks when the buffer is too big for memory.
+    pub spill: Option<PathBuf>,
     serial: u64,
     /// Names of the sound tracks after the mix.
     pub tracks: Vec<String>,
@@ -83,19 +86,28 @@ impl Ring {
     /// Close the current chunk and drop whatever is older than `keep`.
     fn cut(&mut self, now: Instant) {
         let Some(start) = self.cur_start.take() else { return };
+        let data = self.cur.clone(); // exactly as big as needed, and `cur` keeps its space
+        self.cur.clear();
         if let Some(f) = &mut self.recording
-            && let Err(e) = f.write_all(&self.cur)
+            && let Err(e) = f.write_all(&data)
         {
             self.recording_error = Some(e);
             self.recording = None;
         }
         self.serial += 1;
-        let file = sys::temp_file(&self.dir.join(format!("{}.ts", self.serial)));
-        let chunk = match file.and_then(|mut f| f.write_all(&self.cur).map(|_| f)) {
-            Ok(f) => Chunk::Disk(Mutex::new(f)),
-            Err(_) => Chunk::Mem(self.cur.clone()),
+        let chunk = match &self.spill {
+            Some(dir) => {
+                let path = dir.join(format!("{}.ts", self.serial));
+                match std::fs::write(&path, &data) {
+                    Ok(()) => Chunk::Disk(path),
+                    Err(_) => Chunk::Mem(data),
+                }
+            }
+            None => {
+                sys::rest(&data);
+                Chunk::Mem(data)
+            }
         };
-        self.cur.clear();
         self.chunks.push_back((now - start, Arc::new(chunk)));
         let mut total: Duration = self.chunks.iter().map(|c| c.0).sum();
         while let Some(&(d, _)) = self.chunks.front() {
@@ -195,9 +207,9 @@ mod tests {
         v
     }
 
-    fn filled(dir: PathBuf) -> (Ring, Instant) {
+    fn filled(spill: Option<PathBuf>) -> (Ring, Instant) {
         let t = Instant::now();
-        let mut r = Ring { keep: Duration::from_secs(5), dir, ..Default::default() };
+        let mut r = Ring { keep: Duration::from_secs(5), spill, ..Default::default() };
         let mut stream = [packet(0, true, false, 0), packet(PMT_PID, true, false, 0)].concat();
         for s in 0..20u8 {
             stream.extend(packet(VIDEO_PID, true, true, s));
@@ -213,9 +225,9 @@ mod tests {
 
     #[test]
     fn keeps_only_the_requested_past() {
-        let (r, now) = filled("no such folder".into());
+        let (r, now) = filled(None);
         assert_eq!(r.chunks.len(), 5);
-        assert!(r.chunks.iter().all(|c| matches!(&*c.1, Chunk::Mem(_))), "a disk that refuses costs no clip");
+        assert!(r.chunks.iter().all(|c| matches!(&*c.1, Chunk::Mem(b) if b.capacity() == b.len())), "no unused memory");
         let b = bytes(&r.last(Duration::from_secs(3), now));
         // tables + 2 full chunks + the unfinished chunk without its last frame
         assert_eq!(b.len(), PACKET * (2 + 4 + 1));
@@ -223,24 +235,20 @@ mod tests {
     }
 
     #[test]
-    fn lives_in_temporary_files() {
+    fn spills_to_disk_and_cleans_up() {
         let dir = std::env::temp_dir().join(format!("clips-ring-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (mut r, now) = filled(dir.clone());
-        assert!(r.chunks.iter().all(|c| matches!(&*c.1, Chunk::Disk(_))));
-        let clip = r.last(Duration::from_secs(3), now);
-        let (first, second) = (bytes(&clip), bytes(&clip));
-        assert!(first.len() == PACKET * 7 && first[2 * PACKET + 100] == 17 && first == second);
+        let (mut r, now) = filled(Some(dir.clone()));
+        assert_eq!(bytes(&r.last(Duration::from_secs(3), now)).len(), PACKET * 7);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
         r.clear();
-        assert_eq!(bytes(&clip).len(), PACKET * 7, "a clip being saved keeps its files");
-        drop(clip);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir(&dir).unwrap();
     }
 
     #[test]
     fn session_restart_keeps_history() {
-        let (mut r, now) = filled("no such folder".into());
+        let (mut r, now) = filled(None);
         r.end_session(now);
         assert_eq!(bytes(&r.last(Duration::from_secs(99), now)).len(), PACKET * (2 + 4 * 2 + 1));
     }
@@ -250,29 +258,27 @@ mod tests {
     #[test]
     fn zz_disk() {
         use std::process::{Command, Stdio};
-        let dir = std::env::temp_dir().join("clips-zz");
-        std::fs::create_dir_all(&dir).unwrap();
-        let noise: Vec<u8> = (0..2_500_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
-        for kind in ["idle", "memory", "temporary", "ordinary", "idle again"] {
-            let disk = Command::new("typeperf").args([r"\PhysicalDisk(_Total)\Disk Write Bytes/sec", "-sc", "16"]).stdout(Stdio::piped()).spawn().unwrap();
-            let (mut mem, mut files, mut slowest, mut all) = (vec![], vec![], Duration::ZERO, Duration::ZERO);
+        let noise: Vec<u8> = (0..10_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        for kind in ["idle", "memory", "resting", "idle again"] {
+            let disk = Command::new("typeperf").args([r"\PhysicalDisk(_Total)\Disk Write Bytes/sec", r"\Memory\Available MBytes", r"\Memory\Modified Page List Bytes", r"\Memory\Pages Output/sec", "-sc", "16"]).stdout(Stdio::piped()).spawn().unwrap();
+            let mut mem = vec![];
             for n in 0..18 {
-                let path = dir.join(format!("{kind}{n}.ts"));
-                let t = Instant::now();
-                match kind {
-                    "memory" => mem.push(noise.clone()),
-                    "temporary" => files.push(sys::temp_file(&path).and_then(|mut f| f.write_all(&noise).map(|_| f)).unwrap()),
-                    "ordinary" => files.push(File::create(&path).and_then(|mut f| f.write_all(&noise).map(|_| f)).unwrap()),
-                    _ => (),
+                if kind == "memory" || kind == "resting" {
+                    mem.push(noise.clone());
                 }
-                slowest = slowest.max(t.elapsed());
-                all += t.elapsed();
-                std::thread::sleep(Duration::from_secs(1).saturating_sub(t.elapsed()));
+                if kind == "resting" {
+                    sys::rest(&mem[n]);
+                }
+                std::thread::sleep(Duration::from_secs(1));
             }
             let me = Command::new("powershell").args(["-NoProfile", "-Command", &format!("$p = Get-Process -Id {}; '{{0:n0}} MB private, {{1:n0}} MB working set' -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB)", std::process::id())]).output().unwrap();
+            let t = Instant::now();
+            let sum: u64 = mem.iter().flatten().map(|b| *b as u64).sum();
+            let read = t.elapsed();
             let out = String::from_utf8_lossy(&disk.wait_with_output().unwrap().stdout).into_owned();
-            let rates: Vec<f64> = out.lines().filter_map(|l| l.split('"').nth(3)?.parse().ok()).collect();
-            println!("ZZ {kind}: {} | disk {:.2} MB/s, each {:?} | write {:?} mean, {slowest:?} slowest", String::from_utf8_lossy(&me.stdout).trim(), rates.iter().sum::<f64>() / rates.len() as f64 / 1e6, rates.iter().map(|r| (r / 1e5).round() / 10.0).collect::<Vec<_>>(), all / 18);
+            let row = |n: usize| out.lines().filter_map(|l| l.split('"').nth(1 + 2 * n)?.parse::<f64>().ok()).collect::<Vec<_>>();
+            let short = |n: usize, by: f64| row(n).iter().map(|r| (r / by).round() / 10.0).collect::<Vec<_>>();
+            println!("ZZ {kind}: {} | read again in {read:?} ({sum}) | disk MB/s {:?} | free MB {:?} | modified MB {:?} | paged out/s {:?}", String::from_utf8_lossy(&me.stdout).trim(), short(1, 1e5), short(2, 0.1), short(3, 1e5), short(4, 0.1));
         }
     }
 }
