@@ -286,7 +286,7 @@ test('home: one card for each time you played, with the results', async () => {
   assert.deepEqual(await first.locator('.cell .about b').evaluateAll(l => l.slice(1).map(b => b.textContent)), ['Double Kill 5', 'Double Kill 4', 'Double Kill 3', 'Double Kill 2']);
   assert.equal(await first.locator('.rest').textContent(), '+2', 'counts the one it lies on');
   assert.deepEqual(await p.locator('.who h2').evaluateAll(l => l.slice(0, 5).map(h => h.firstChild.textContent)), ['Counter-Strike 2', 'VALORANT', 'Counter-Strike 2', 'League of Legends', 'Counter-Strike 2']);
-  assert.match(await p.locator('.who small').last().textContent(), /· 1 clip · 1 picture$/);
+  assert.match(await p.locator('.who small').last().textContent(), /· 1 recording · 1 picture$/);
   // Plays through the session, oldest first, and stops there.
   await first.getByRole('button', { name: 'Play all' }).click();
   await until(() => p.inputValue('#v-name'), 'Double Kill 5');

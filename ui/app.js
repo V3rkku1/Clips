@@ -267,7 +267,7 @@ const about = i => `${i.about ??= [i.name, i.game, i.kind, tag(i), isoDay(i.time
 /** Clips stay new until they are watched or marked as seen, also when the window closes. Known by their time, which a new name does not change. */
 let since = +(localStorage.visit ??= Date.now());
 const watched = new Set(JSON.parse(localStorage.watched ?? '[]'));
-const isNew = i => !isImage(i) && i.time > since && !watched.has(i.time);
+const isNew = i => i.kind === 'Clips' && i.time > since && !watched.has(i.time);
 const see = i => { watched.add(i.time); localStorage.watched = JSON.stringify([...watched]); };
 const seeAll = () => {
   localStorage.visit = since = Math.max(since, Math.min(items[0]?.time ?? 0, Date.now()));
@@ -361,11 +361,11 @@ function result(m) {
 function sessionCard(s) {
   // The best play is the big picture, the others follow in the order they happened.
   const best = s.clips.toSorted((a, b) => rank(a) - rank(b) || !!isImage(a) - !!isImage(b))[0], others = s.clips.filter(i => i !== best);
-  const room = others.length > 3 ? 4 : others.length > 1 ? 2 : 1, videos = s.clips.filter(i => !isImage(i)), left = others.length - room;
+  const room = others.length > 3 ? 4 : others.length > 1 ? 2 : 1, videos = s.clips.filter(i => i.kind === 'Clips'), pictures = s.clips.filter(isImage).length, records = s.clips.length - videos.length - pictures, left = others.length - room;
   const cards = best ? [best, ...others.slice(0, room)].map(i => card(i, s.clips)) : [];
   if (left > 0) cards.at(-1).querySelector('.thumb').append(el('span', { className: 'rest', textContent: `+${left + 1}` }));
   return el('section', { className: `session n${cards.length || (s.matches.length > 1 ? '' : 0)}` },
-    el('div', { className: 'who' }, gameIcon(s.game), el('h2', {}, s.game, el('small', { textContent: [when(s), videos.length && many(videos.length, 'clip'), videos.length < s.clips.length && many(s.clips.length - videos.length, 'picture')].filter(Boolean).join(' · ') })),
+    el('div', { className: 'who' }, gameIcon(s.game), el('h2', {}, s.game, el('small', { textContent: [when(s), videos.length && many(videos.length, 'clip'), records && many(records, 'recording'), pictures && many(pictures, 'picture')].filter(Boolean).join(' · ') })),
       videos.length > 1 ? el('button', { className: 'soft', onclick: () => { openViewer(videos[0], videos); running = true; } }, icon('play'), 'Play all') : null),
     s.matches.length ? el('div', { className: 'results' }, ...s.matches.map(result)) : null,
     cards.length ? el('div', { className: 'strip' }, ...cards) : null);
