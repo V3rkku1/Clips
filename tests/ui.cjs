@@ -24,7 +24,7 @@ function mock() {
     { ...item('Screenshot 2026-12-10 20-00-00', 'Hades', 'Screenshots', noon - 12 * 24 * hour, null, 1), path: 'C:\\V\\Hades\\Screenshots\\s.png' },
   ];
   let bin = [];
-  const config = { folder: 'C:\\V', enabled: true, desktop: false, seconds: 15, longSeconds: 60, fps: 60, height: 0, hevc: false, quality: 1, stretch: true, aspect: 'auto', cursor: false, allAudio: false, gameVolume: 1, apps: {}, mic: false, micDevice: '', micVolume: 1, before: 10, after: 4, arcade: false, cs2On: true, cs2: ['double'], valorantOn: true, valorant: ['double'], lolOn: true, lol: ['triple'], hotkeys: { clip: 'F8', long: 'Shift+F8', screenshot: 'F9', record: 'F10', bookmark: 'Ctrl+F8' }, games: {}, lengths: {}, recordAll: false, autoCopy: false, sound: true, autoSound: true, soundName: '', popup: true, maxGb: 0, maxDays: 0, autostart: false, favorites: [] };
+  const config = { folder: 'C:\\V', enabled: true, desktop: false, seconds: 15, longSeconds: 60, fps: 60, height: 0, hevc: false, quality: 1, stretch: true, aspect: 'auto', cursor: false, allAudio: false, gameVolume: 1, apps: {}, mic: false, micDevice: '', micVolume: 1, before: 10, after: 4, arcade: false, cs2On: true, cs2: ['double'], valorantOn: true, valorant: ['double'], valorantModes: ['competitive', 'swiftplay'], lolOn: true, lol: ['triple'], hotkeys: { clip: 'F8', long: 'Shift+F8', screenshot: 'F9', record: 'F10', bookmark: 'Ctrl+F8' }, games: {}, lengths: {}, recordAll: false, autoCopy: false, sound: true, autoSound: true, soundName: '', popup: true, maxGb: 0, maxDays: 0, autostart: false, favorites: [] };
   const answers = {
     state: () => ({ version: '1.0.0', config: structuredClone(config), status: { game: 'Counter-Strike 2', buffering: true, encoder: 'h264_nvenc', gpu: true, height: 1440, recording: false, error: null } }),
     list_items: () => structuredClone(db),
@@ -415,6 +415,9 @@ test('settings are saved, refused ones go back', async () => {
   await until(async () => (await last('set_config')).config.fps, 120);
   await p.locator('.seg label', { hasText: /^90$/ }).click();
   await until(() => p.evaluate(() => config.fps), 120);
+  await p.getByRole('tab', { name: 'Auto clips' }).click();
+  await p.locator('.chips label', { hasText: /^Team Deathmatch$/ }).click();
+  await until(async () => (await last('set_config')).config.valorantModes.join(), 'competitive,swiftplay,hurm');
   for (const name of ['Hotkeys', 'Sound', 'Auto clips', 'Games', 'General']) {
     await p.getByRole('tab', { name }).click();
     assert.ok(await p.locator('.settings .row:visible').count() > 0, name);

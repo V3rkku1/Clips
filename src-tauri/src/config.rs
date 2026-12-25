@@ -36,12 +36,14 @@ pub struct Config {
     pub mic_volume: f32,
     pub before: u32,
     pub after: u32,
-    /// Auto clips in deathmatch, arms race, warmup and the like.
+    /// Auto clips in deathmatch, arms race, warmup and the like. VALORANT has `valorant_modes`.
     pub arcade: bool,
     pub cs2_on: bool,
     pub cs2: BTreeSet<String>,
     pub valorant_on: bool,
     pub valorant: BTreeSet<String>,
+    /// Modes with auto clips. None: from before there was a choice, `clamp` fills it in.
+    pub valorant_modes: Option<BTreeSet<String>>,
     pub lol_on: bool,
     pub lol: BTreeSet<String>,
     pub hotkeys: Hotkeys,
@@ -113,6 +115,7 @@ impl Default for Config {
             cs2: set(&["double", "triple", "quad", "ace"]),
             valorant_on: true,
             valorant: set(&["double", "triple", "quad", "ace"]),
+            valorant_modes: None,
             lol_on: true,
             lol: set(&["triple", "quad", "penta"]),
             hotkeys: Hotkeys::default(),
@@ -144,8 +147,15 @@ impl Config {
             self.height = self.height.clamp(420, 2160);
         }
         self.quality = self.quality.min(2);
+        let arcade: &[&str] = if self.arcade { &["deathmatch", "hurm", "spikerush", "other"] } else { &[] };
+        self.valorant_modes.get_or_insert_with(|| ["competitive", "unrated", "swiftplay"].iter().chain(arcade).map(|m| m.to_string()).collect());
         self.lengths.values_mut().filter(|s| **s > 0).for_each(|s| *s = (*s).clamp(5, 600));
         self
+    }
+
+    /// An unknown mode counts as wanted: better one clip too many.
+    pub fn valorant_in(&self, mode: &str) -> bool {
+        mode.is_empty() || self.valorant_modes.as_ref().is_some_and(|m| m.contains(mode))
     }
 
     /// How far back the clip key goes in this game. 0: the game is not recorded.
@@ -209,6 +219,18 @@ mod tests {
         assert_eq!((c.seconds, c.hotkeys.clip.as_str()), (30, "F6"));
         assert_eq!(c.hotkeys.long, "Shift+F8");
         assert_eq!(c.buffer_seconds(), 74);
+    }
+
+    #[test]
+    fn valorant_modes_follow_the_old_switch() {
+        let modes = |json: &str| {
+            let c = serde_json::from_str::<Config>(json).unwrap().clamp();
+            ["", "swiftplay", "deathmatch", "hurm"].map(|m| c.valorant_in(m))
+        };
+        assert_eq!(modes("{}"), [true, true, false, false]);
+        assert_eq!(modes(r#"{"arcade":true}"#), [true; 4]);
+        assert_eq!(modes(r#"{"arcade":true,"valorantModes":["hurm"]}"#), [true, false, false, true]);
+        assert_eq!(modes(r#"{"valorantModes":[]}"#), [true, false, false, false], "all off stays off");
     }
 
     #[test]

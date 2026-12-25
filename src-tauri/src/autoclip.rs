@@ -2,6 +2,7 @@
 //! VALORANT has no such API, so its kill feed is read off the screen. Neither touches the game.
 use crate::{
     App,
+    config::Config,
     killfeed::{self, Row},
     library,
     matches::{self, Recap},
@@ -430,7 +431,7 @@ fn valorant_watch(app: &Arc<App>, tx: &mpsc::Sender<Event>) -> Result<()> {
             seen.lock().unwrap().see(now.as_ref().and_then(|m| m.score), Instant::now());
             let Some(now) = now else { continue };
             *shared.map.lock().unwrap() = (VALORANT, now.map.clone().filter(|_| !now.menus));
-            if let Some(recap) = valorant_end(&mut playing, now, shared.cfg.read().unwrap().arcade) {
+            if let Some(recap) = valorant_end(&mut playing, now, &shared.cfg.read().unwrap()) {
                 matches::add(&shared, recap);
             }
         }
@@ -455,9 +456,9 @@ fn valorant_watch(app: &Arc<App>, tx: &mpsc::Sender<Event>) -> Result<()> {
                 *app.map.lock().unwrap() = (VALORANT, live.map);
             }
             let changed = scores.lock().unwrap().see(live.score, Instant::now());
-            let events: Vec<_> = round.event(kill, changed, at).into_iter().filter_map(|id| kills.named(id, at)).collect();
+            let events: Vec<_> = round.event(kill, changed, respawns(live.mode), at).into_iter().filter_map(|id| kills.named(id, at)).collect();
             events.iter().for_each(|e| app.mark(e.0, at));
-            if cfg.arcade || !live.arcade {
+            if cfg.valorant_in(live.mode) {
                 for (id, first) in events {
                     if cfg.valorant.contains(id) {
                         tx.send(Event { id, weapon: None, first })?;
@@ -564,7 +565,8 @@ fn lol_events(last: &mut Option<u64>, me: &str, v: &Value) -> Vec<&'static str> 
 /// What the Riot Client knows about the match.
 #[derive(Default, Debug, PartialEq)]
 struct Match {
-    arcade: bool,
+    /// As in `Config::valorant_modes`, empty when unknown or a custom game.
+    mode: &'static str,
     menus: bool,
     /// Rounds won by each team, so it changes exactly once a round.
     score: Option<(u64, u64)>,
@@ -572,12 +574,12 @@ struct Match {
 }
 
 /// Back in the menus after a match: how it went. `playing` is the match, as last seen.
-fn valorant_end(playing: &mut Option<Match>, now: Match, arcade: bool) -> Option<Recap> {
+fn valorant_end(playing: &mut Option<Match>, now: Match, cfg: &Config) -> Option<Recap> {
     if !now.menus {
         *playing = Some(now);
         return None;
     }
-    let m = playing.take().filter(|m| arcade || !m.arcade)?;
+    let m = playing.take().filter(|m| cfg.valorant_in(m.mode))?;
     m.score.filter(|s| *s != (0, 0)).map(|s| Recap::rounds(VALORANT, m.map, s, None))
 }
 
@@ -631,7 +633,7 @@ fn match_of(presences: &Value, me: &str) -> Option<Match> {
     let text = |key| find(&private, key).and_then(Value::as_str).unwrap_or("");
     let score = |key| find(&private, key).and_then(Value::as_u64);
     Some(Match {
-        arcade: valorant_arcade(text("queueId")) || text("provisioningFlow") == "ShootingRange",
+        mode: if text("provisioningFlow") == "ShootingRange" { "other" } else { valorant_mode(text("queueId")) },
         menus: text("sessionLoopState") == "MENUS",
         score: score("partyOwnerMatchScoreAllyTeam").zip(score("partyOwnerMatchScoreEnemyTeam")),
         map: valorant_map(text("matchMap")),
@@ -662,10 +664,27 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Arcade modes come and go, so the normal ones are listed. Custom games have no queue.
-fn valorant_arcade(queue: &str) -> bool {
-    !(["", "competitive", "unrated", "swiftplay", "newmap", "custom"].contains(&queue) || queue.starts_with("premier"))
+/// Arcade modes come and go, so what is not listed is "other". Custom games have no queue.
+fn valorant_mode(queue: &str) -> &'static str {
+    match queue {
+        "" | "custom" => "",
+        "unrated" | "newmap" => "unrated",
+        "swiftplay" => "swiftplay",
+        "spikerush" => "spikerush",
+        "deathmatch" => "deathmatch",
+        "hurm" => "hurm", // Team Deathmatch
+        q if q == "competitive" || q.starts_with("premier") => "competitive",
+        _ => "other",
+    }
 }
+
+/// Modes without rounds: you are back seconds after a death.
+fn respawns(mode: &str) -> bool {
+    ["deathmatch", "hurm"].contains(&mode)
+}
+
+/// Where you respawn, kills further apart than this are no streak.
+const RESPAWN_GAP: Duration = Duration::from_secs(10);
 
 /// Buying alone takes 30 s, so events closer together than this are from one round.
 const SAME_ROUND: Duration = Duration::from_secs(35);
@@ -711,10 +730,13 @@ impl Round {
         self.gone = if watching { 0 } else { self.gone + 1 };
     }
 
-    /// `changed`: when the score last did.
-    fn event(&mut self, kill: bool, changed: Option<Instant>, now: Instant) -> Vec<&'static str> {
+    /// `changed`: when the score last did. `respawns`: there are no rounds, so a streak ends with a death, a pause or an ace.
+    fn event(&mut self, kill: bool, changed: Option<Instant>, respawns: bool, now: Instant) -> Vec<&'static str> {
         let fresh = self.last.is_none_or(|last| {
             let gap = now - last;
+            if respawns {
+                return gap > RESPAWN_GAP || self.dead || self.kills >= 5;
+            }
             // The kill that ends a round may be seen after its score, so scores themselves cannot be compared.
             let over = changed.map_or(gap > ROUND_GAP, |c| Some(c) >= self.began);
             gap > ROUND_MAX || gap > SAME_ROUND && over
@@ -724,13 +746,13 @@ impl Round {
         }
         self.last = Some(now);
         if !kill {
-            (self.dead, self.gone) = (true, 0);
+            (self.dead, self.gone) = (true, if respawns { self.gone } else { 0 });
             return vec!["death"];
         }
         // The feed may belong to the teammate being watched, also when the death went unseen or was taken for last round's.
         // None shown for 3 s: revived, or never away (Clove).
         // shortcut: until the first teammate was ever shown it could also be unreadable, so those kills are left out.
-        if if self.known { self.gone < 12 } else { self.dead } {
+        if if self.known { self.gone < if respawns { 1 } else { 12 } } else { self.dead } {
             return vec![];
         }
         self.kills += 1;
@@ -904,24 +926,20 @@ mod tests {
         assert!(cs2_arcade(&json!({"mode": "competitive", "phase": "warmup"})));
         assert!(!cs2_arcade(&json!({"mode": "competitive", "phase": "live"})));
         assert!(!cs2_arcade(&json!({"mode": "scrimcomp2v2", "phase": "live"})), "wingman");
-        for q in ["deathmatch", "hurm", "ggteam", "spikerush"] {
-            assert!(valorant_arcade(q));
-        }
-        for q in ["competitive", "unrated", "swiftplay", "premier-seasonmatch", ""] {
-            assert!(!valorant_arcade(q));
-        }
+        let modes = ["deathmatch", "hurm", "ggteam", "spikerush", "swiftplay", "premier-seasonmatch", ""].map(valorant_mode);
+        assert_eq!(modes, ["deathmatch", "hurm", "other", "spikerush", "swiftplay", "competitive", ""]);
         // {"matchPresenceData":{"queueId":"hurm"}} next to a friend in another queue
         let p = json!({"presences": [
             {"puuid": "friend", "product": "valorant", "private": "eyJxdWV1ZUlkIjoiY29tcGV0aXRpdmUifQ=="},
             {"puuid": "me", "product": "league_of_legends", "private": ""},
             {"puuid": "me", "product": "valorant", "private": "eyJtYXRjaFByZXNlbmNlRGF0YSI6eyJxdWV1ZUlkIjoiaHVybSJ9fQ=="}]});
-        assert_eq!(match_of(&p, "me").unwrap(), Match { arcade: true, ..Default::default() });
-        assert_eq!(match_of(&p, "friend").unwrap(), Match::default());
+        assert_eq!(match_of(&p, "me").unwrap(), Match { mode: "hurm", ..Default::default() });
+        assert_eq!(match_of(&p, "friend").unwrap(), Match { mode: "competitive", ..Default::default() });
         assert_eq!(match_of(&p, "nobody"), None);
         // {"matchPresenceData":{"sessionLoopState":"INGAME","queueId":"competitive","matchMap":"/Game/Maps/Triad/Triad"},"partyPresenceData":{"partyOwnerMatchScoreAllyTeam":4,"partyOwnerMatchScoreEnemyTeam":7}}
         let private = "eyJtYXRjaFByZXNlbmNlRGF0YSI6eyJzZXNzaW9uTG9vcFN0YXRlIjoiSU5HQU1FIiwicXVldWVJZCI6ImNvbXBldGl0aXZlIiwibWF0Y2hNYXAiOiIvR2FtZS9NYXBzL1RyaWFkL1RyaWFkIn0sInBhcnR5UHJlc2VuY2VEYXRhIjp7InBhcnR5T3duZXJNYXRjaFNjb3JlQWxseVRlYW0iOjQsInBhcnR5T3duZXJNYXRjaFNjb3JlRW5lbXlUZWFtIjo3fX0=";
         let p = json!({"presences": [{"puuid": "me", "product": "valorant", "private": private}]});
-        assert_eq!(match_of(&p, "me").unwrap(), Match { score: Some((4, 7)), map: Some("Haven".into()), ..Default::default() });
+        assert_eq!(match_of(&p, "me").unwrap(), Match { mode: "competitive", score: Some((4, 7)), map: Some("Haven".into()), ..Default::default() });
     }
 
     #[test]
@@ -948,15 +966,16 @@ mod tests {
 
     #[test]
     fn valorant_end_of_match() {
-        let m = |menus, arcade, score| Match { menus, arcade, score, map: valorant_map("/Game/Maps/Juliett/Juliett") };
+        let cfg = &Config::default().clamp();
+        let m = |menus, dm, score| Match { menus, mode: if dm { "deathmatch" } else { "competitive" }, score, map: valorant_map("/Game/Maps/Juliett/Juliett") };
         let mut playing = None;
-        assert_eq!(valorant_end(&mut playing, m(true, false, Some((13, 9))), false), None, "an old score in the menus");
-        assert_eq!(valorant_end(&mut playing, m(false, false, Some((12, 9))), false), None);
-        assert_eq!(valorant_end(&mut playing, m(false, false, Some((13, 9))), false), None);
-        assert_eq!(valorant_end(&mut playing, m(true, false, None), false), Some(Recap::rounds(VALORANT, Some("Sunset".into()), (13, 9), None)));
-        assert_eq!(valorant_end(&mut playing, m(true, false, None), false), None, "once");
-        assert_eq!(valorant_end(&mut playing, m(false, true, Some((40, 38))), false), None);
-        assert_eq!(valorant_end(&mut playing, m(true, false, None), false), None, "deathmatch");
+        assert_eq!(valorant_end(&mut playing, m(true, false, Some((13, 9))), cfg), None, "an old score in the menus");
+        assert_eq!(valorant_end(&mut playing, m(false, false, Some((12, 9))), cfg), None);
+        assert_eq!(valorant_end(&mut playing, m(false, false, Some((13, 9))), cfg), None);
+        assert_eq!(valorant_end(&mut playing, m(true, false, None), cfg), Some(Recap::rounds(VALORANT, Some("Sunset".into()), (13, 9), None)));
+        assert_eq!(valorant_end(&mut playing, m(true, false, None), cfg), None, "once");
+        assert_eq!(valorant_end(&mut playing, m(false, true, Some((40, 38))), cfg), None);
+        assert_eq!(valorant_end(&mut playing, m(true, false, None), cfg), None, "deathmatch");
         assert_eq!(valorant_map("/Game/Maps/New/New"), None);
     }
 
@@ -1059,7 +1078,7 @@ mod tests {
         impl Play {
             fn event(&mut self, kill: bool, score: Option<(u64, u64)>, at: Instant) -> Vec<&'static str> {
                 let changed = self.1.see(score, at + Duration::from_secs(1));
-                self.0.event(kill, changed, at)
+                self.0.event(kill, changed, false, at)
             }
             fn look(&mut self, watching: bool) {
                 self.0.look(watching);
@@ -1129,6 +1148,24 @@ mod tests {
         r.event(true, None, at(0));
         assert_eq!(r.event(true, None, at(40)), ["kill", "double"]);
         assert_eq!(r.event(true, None, at(90)), ["kill"]);
+    }
+
+    /// No rounds: a death must not silence the kills after it, and streaks start over.
+    #[test]
+    fn valorant_deathmatch() {
+        let t = Instant::now();
+        let mut r = Round::default();
+        let mut play = |kill, s| r.event(kill, None, true, t + Duration::from_secs(s)).last().copied();
+        assert_eq!([play(true, 0), play(true, 6)], [Some("kill"), Some("double")]);
+        assert_eq!(play(false, 8), Some("death"));
+        assert_eq!([play(true, 11), play(true, 14), play(true, 18)], [Some("kill"), Some("double"), Some("triple")]);
+        assert_eq!(play(true, 30), Some("kill"), "a pause");
+        assert_eq!([33, 36, 39, 42, 45].map(|s| play(true, s)), ["double", "triple", "quad", "ace", "kill"].map(Some));
+        // A teammate is on screen in Team Deathmatch: his kills, until you are back.
+        r.look(true);
+        assert!(r.event(true, None, true, t + Duration::from_secs(48)).is_empty());
+        r.look(false);
+        assert_eq!(r.event(true, None, true, t + Duration::from_secs(50)).last(), Some(&"double"));
     }
 
     #[test]

@@ -960,6 +960,8 @@ const volume = (label, v, change) => slider(label, v, [.05, 2, .05], percent, ch
 
 const LENGTHS = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600];
 const EVENTS = { kill: 'Every kill', headshot: 'Headshot', knife: 'Knife kill', double: '2K', triple: '3K', quad: '4K', ace: 'Ace', penta: 'Pentakill', mvp: 'MVP', win: 'Match win', death: 'Death', bookmark: 'Bookmark' };
+// Names from the Riot Client: hurm is Team Deathmatch.
+const MODES = { competitive: 'Competitive', unrated: 'Unrated', swiftplay: 'Swiftplay', spikerush: 'Spike Rush', deathmatch: 'Deathmatch', hurm: 'Team Deathmatch', other: 'Other modes' };
 
 function estimate() {
   const out = $('estimate');
@@ -973,7 +975,7 @@ function estimate() {
 
 const chips = (key, names) => el('div', { className: 'chips' }, ...names.map(n => el('label', {},
   el('input', { type: 'checkbox', checked: config[key].includes(n), onchange: e => set({ [key]: e.target.checked ? [...config[key], n] : config[key].filter(x => x !== n) }) }),
-  el('span', { textContent: EVENTS[n] }))));
+  el('span', { textContent: EVENTS[n] ?? MODES[n] }))));
 
 const keyName = k => k.replace(/Key|Digit/, '') || 'None';
 function hotkey(name, label) {
@@ -1043,7 +1045,7 @@ async function renderSettings() {
     group(
       row('Before the play', slider('Seconds before', config.before, [3, 60, 1], span, x => { set({ before: x }); estimate(); }), 'Counted from the first kill of a 2K, 3K, 4K or ace'),
       row('After the play', slider('Seconds after', config.after, [0, 20, 1], span, x => { set({ after: x }); estimate(); }), 'If the streak goes on later, the longer clip replaces the shorter one'),
-      switchRow('Deathmatch and arcade modes', 'arcade', 'Also warmup, Arms Race, Team Deathmatch, Spike Rush, URF. Your clip key always works.'),
+      switchRow('Arcade modes in CS2 and League', 'arcade', 'Deathmatch, warmup, Arms Race, URF. Your clip key always works.'),
     ),
     el('div', { className: 'group' },
       row('Counter-Strike 2', toggle('Counter-Strike 2', config.cs2On, async on => {
@@ -1053,7 +1055,9 @@ async function renderSettings() {
       chips('cs2', Object.keys(EVENTS).filter(e => !['penta', 'bookmark'].includes(e)))),
     el('div', { className: 'group' },
       row('VALORANT', toggle('VALORANT', config.valorantOn, x => set({ valorantOn: x })), 'Sees your kills in the kill feed, which has to be visible. No name needed.'),
-      chips('valorant', ['kill', 'double', 'triple', 'quad', 'ace', 'death'])),
+      chips('valorant', ['kill', 'double', 'triple', 'quad', 'ace', 'death']),
+      row('Game modes', '', 'Auto clips only in these. Your clip key always works.'),
+      chips('valorantModes', Object.keys(MODES))),
     el('div', { className: 'group' },
       row('League of Legends', toggle('League of Legends', config.lolOn, x => set({ lolOn: x })), 'Uses the official Live Client Data API'),
       chips('lol', ['kill', 'double', 'triple', 'quad', 'penta', 'win', 'death'])),
