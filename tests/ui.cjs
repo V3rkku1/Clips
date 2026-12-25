@@ -181,6 +181,27 @@ test('a card opens in the player and closes back', async () => {
   await until(() => p.evaluate(() => [...document.querySelectorAll('.thumb')].filter(t => t.style.viewTransitionName).length), 0);
 });
 
+test('4:3 clips fill the screen, unless turned off', async () => {
+  const on = () => p.evaluate(() => $('stage').classList.contains('fill'));
+  const load = (w, h) => p.evaluate(([w, h]) => {
+    Object.defineProperties(video, { videoWidth: { value: w, configurable: true }, videoHeight: { value: h, configurable: true } });
+    video.dispatchEvent(new Event('loadedmetadata'));
+  }, [w, h]);
+  await watch(0);
+  await until(() => p.evaluate(() => video.readyState > 0), true);
+  for (const [w, h, fills] of [[1920, 1080, false], [1920, 1440, true], [1280, 1024, true], [608, 1080, false], [3440, 1440, false]]) {
+    await load(w, h);
+    assert.equal(await on(), fills, `${w}x${h}`);
+  }
+  await load(1920, 1440);
+  await button('Stretch to fill').click();
+  await load(1920, 1440);
+  assert.equal(await on(), false, 'remembered');
+  await button('Stretch to fill').click();
+  await load(1920, 1440);
+  assert.equal(await on(), true);
+});
+
 test('works the same without animations', async () => {
   await open({ reducedMotion: 'reduce' });
   await watch(0);

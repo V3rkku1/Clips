@@ -615,12 +615,13 @@ function openViewer(i, through = playlist) {
   $('v-fav').classList.toggle('on', isFavorite(i));
   $('v-prev').disabled = !neighbor(-1);
   $('v-next').disabled = !neighbor(1);
-  $('stage').classList.remove('fill');
-  $('v-fit').classList.remove('on');
+  fill(false);
   Object.assign(view, { z: 1, x: 0, y: 0 });
   const src = `${convertFileSrc(i.path)}?${i.size}`; // a replaced file must not come from the cache
   video = isVideo ? el('video', { src, autoplay: true, poster: thumbs.get(i.path) ?? '', volume: localStorage.volume ?? 1 }) : null;
-  $('stage').replaceChildren(video ?? el('img', { src, alt: i.name, draggable: false }));
+  const shown = video ?? el('img', { src, alt: i.name, draggable: false });
+  shown.addEventListener(video ? 'loadedmetadata' : 'load', () => { if (current === i) fill(squeezed(shown) && localStorage.fill !== ''); });
+  $('stage').replaceChildren(shown);
   drawZoom();
   $('moments').replaceChildren();
   $('v-tracks').replaceChildren();
@@ -814,7 +815,14 @@ $('t-end').oninput = e => { video.pause(); range.end = Math.max(+e.target.value,
 $('v-mute').onclick = () => { quiet = !quiet; $('v-mute').classList.toggle('on', quiet); follow(); };
 $('v-volume').value = localStorage.volume ?? 1;
 $('v-volume').oninput = e => { video.volume = localStorage.volume = e.target.value; if (quiet) $('v-mute').click(); paint(e.target); };
-$('v-fit').onclick = e => e.currentTarget.classList.toggle('on', $('stage').classList.toggle('fill'));
+/** 5:4 to 16:10, which players stretch over a wide screen. Upright and very wide videos are meant to be that way. */
+const squeezed = v => { const r = (v.videoWidth || v.naturalWidth) / (v.videoHeight || v.naturalHeight); return r > 1.2 && r < 1.7; };
+const fill = on => { $('stage').classList.toggle('fill', on); $('v-fit').classList.toggle('on', on); };
+$('v-fit').onclick = () => {
+  const on = !$('stage').classList.contains('fill');
+  fill(on);
+  if (squeezed($('stage').firstChild)) localStorage.fill = on ? 1 : ''; // the next ones too
+};
 $('v-full').onclick = fullScreen;
 /** Theater: the clip gets the room of the list, and the sidebar only shows its icons. */
 function paintRail() {
