@@ -222,7 +222,7 @@ try {
     & $ffmpeg -v error -y -ss 2 -i $f.FullName -frames:v 1 "$out\$($f.BaseName).png" 2>&1 | Out-Null
     $ErrorActionPreference = 'Stop'
     if ($info -notmatch '1280x720' -or $info -notmatch 'Audio: aac') { throw "Bad clip: $($f.Name)" }
-    if ($f -eq $clip -and $info -notmatch 'Duration: 00:00:0[89]') { throw 'Not the length for this game' }
+    if ($f -eq $clip -and $info -notmatch 'Duration: 00:00:0(7\.[5-9]|[89])') { throw 'Not the length for this game' } # 5 s is the standard
     if ($f -eq $session -and $info -notmatch 'Duration: 00:(00:[2-5]|01:)') { throw 'Not the whole session' }
   }
   if ($double.FullName -notlike '*\VALORANT\Clips\*' -or $triple.FullName -notlike '*\Counter-Strike 2\Clips\*') { throw 'Wrong folder' }
