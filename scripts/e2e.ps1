@@ -192,7 +192,7 @@ try {
   $dropped = "$out\dropped.txt"
   $games += Start-Process $target -ArgumentList "`"$dropped`"" -PassThru
   Start-Sleep 2
-  $x = $r.Left + 224 + 24 + 360; $y = $r.Top + 340 # the second of three cards in a row, after the recording of the session
+  $x = $r.Left + 224 + 24 + 560; $y = $r.Top + 340 # the second of two cards in a row, after the recording of the session
   function Drag-Clips($count) {
     Remove-Item $dropped -ErrorAction SilentlyContinue
     & $moveTo $x $y; & $press
@@ -208,7 +208,7 @@ try {
   Drag-Clips 1
   [Win.Keys]::keybd_event(0x11, 0, 0, 0) # Ctrl and a click selects
   & $moveTo $x $y; & $press; & $release
-  & $moveTo ($x + 308) $y; & $press; & $release
+  & $moveTo $x ($y + 275); & $press; & $release
   [Win.Keys]::keybd_event(0x11, 0, 2, 0)
   Start-Sleep 1
   Drag-Clips 2
