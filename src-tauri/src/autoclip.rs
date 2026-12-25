@@ -253,8 +253,11 @@ fn cs2_arcade(map: &Value) -> bool {
 }
 
 /// Modes without rounds, or not yet: you are back seconds after a death.
-fn cs2_respawns(map: &Value) -> bool {
-    map["phase"] == "warmup" || map["mode"] == "deathmatch" || map["mode"] == "gungameprogressive"
+/// Training maps say they are a normal round, one that never ends: more kills than a team has players give it away.
+fn cs2_respawns(map: &Value, round_kills: u64) -> bool {
+    let is = |m: &str| map["mode"] == m;
+    let workshop = map["name"].as_str().is_some_and(|n| n.starts_with("workshop/")) && !is("competitive") && !is("scrimcomp2v2");
+    map["phase"] == "warmup" || is("deathmatch") || is("gungameprogressive") || workshop || round_kills > 5
 }
 
 const CS2: &str = "Counter-Strike 2";
@@ -289,7 +292,10 @@ impl Cs2End {
 
 #[derive(Clone, Default)]
 pub struct Cs2 {
+    /// What names the clip: of the round, or of the streak where you respawn.
     kills: u64,
+    /// As CS2 counts them.
+    round_kills: u64,
     /// Of the whole match.
     all_kills: u64,
     /// Streaks where you respawn.
@@ -367,6 +373,7 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value, at: Instant) -> Vec<&'stati
     let n = |p: &str| me.pointer(p).and_then(Value::as_u64).unwrap_or(0);
     let mut now = Cs2 {
         kills: n("/state/round_kills"),
+        round_kills: n("/state/round_kills"),
         all_kills: n("/match_stats/kills"),
         streak: last.as_ref().map_or_else(Default::default, |s| s.streak.clone()),
         headshots: n("/state/round_killhs"),
@@ -380,11 +387,12 @@ pub fn cs2_events(last: &mut Option<Cs2>, v: &Value, at: Instant) -> Vec<&'stati
         return vec![];
     };
     // The counters start over every round.
-    let (mut kills, headshots) = if now.kills < old.kills { (0, 0) } else { (old.kills, old.headshots) };
+    let (round_kills, headshots) = if now.round_kills < old.round_kills { (0, 0) } else { (old.round_kills, old.headshots) };
+    let mut kills = round_kills;
     let mut out = Vec::new();
-    if cs2_respawns(&v["map"]) {
-        // No rounds: they would count up forever.
-        let new = now.all_kills.saturating_sub(old.all_kills);
+    if cs2_respawns(&v["map"], now.round_kills) {
+        // No rounds: they would count up forever. The scoreboard may leave out bots and warmup, so either number will do.
+        let new = now.all_kills.saturating_sub(old.all_kills).max(now.round_kills - round_kills);
         out.extend((0..new).flat_map(|_| now.streak.event(true, None, true, at)));
         now.kills = now.streak.kills;
         kills = now.kills.saturating_sub(new);
@@ -888,6 +896,27 @@ mod tests {
         assert_eq!(see(12, 4, 12).0, ["kill", "double", "kill", "triple"]);
         assert_eq!(see(13, 4, 40), (vec!["kill"], true), "a pause");
         assert_eq!([(14, 43), (15, 46), (16, 49), (17, 52), (18, 55)].map(|(k, s)| *see(k, 4, s).0.last().unwrap()), ["double", "triple", "quad", "ace", "kill"]);
+    }
+
+    /// Shooting bots: only the counter of the round moves, and that round never ends.
+    #[test]
+    fn cs2_training_maps() {
+        for (name, phase, first) in [("workshop/3070244931/aim_botz", "live", 0), ("aim_botz", "warmup", 0), ("aim_botz", "live", 20u64)] {
+            let t = Instant::now();
+            let mut s = None;
+            let mut see = |kills: u64, secs| {
+                let mut v = state(kills, 0, 0, "Rifle");
+                (v["map"]["name"], v["map"]["mode"], v["map"]["phase"]) = (json!(name), json!("casual"), json!(phase));
+                v["player"]["match_stats"]["kills"] = json!(0);
+                cs2_events(&mut s, &v, t + Duration::from_secs(secs)).last().copied()
+            };
+            assert_eq!(see(first, 0), None);
+            let seen = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), (7, 7), (8, 30)].map(|(k, s)| see(first + k, s).unwrap());
+            assert_eq!(seen, ["kill", "double", "triple", "quad", "ace", "kill", "double", "kill"], "{name} {phase}");
+            assert_eq!(see(0, 31), None, "started over");
+        }
+        let map = json!({"name": "workshop/1/de_new", "mode": "competitive", "phase": "live"});
+        assert!(!cs2_respawns(&map, 3), "a real match on a workshop map");
     }
 
     #[test]
