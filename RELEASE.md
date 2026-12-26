@@ -8,6 +8,10 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **League of Legends auto clips:** work by themselves.
 
+**New in 0.15.1**
+- CS2: auto clips on training and workshop maps, where you shoot bots. For maps that run in warmup, turn on the arcade modes in Settings > Auto clips
+- 4:3 clips fill the player by themselves. The button "Stretch to fill" turns it off, and Clips remembers that
+
 **New in 0.15**
 - VALORANT: choose which game modes make auto clips: Competitive, Unrated, Swiftplay, Spike Rush, Deathmatch, Team Deathmatch, others
 - Deathmatch in VALORANT and CS2: auto clips no longer stop after your first death or your fifth kill. A streak ends when you die, or after 10 seconds without a kill
