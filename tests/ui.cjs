@@ -7,7 +7,8 @@ const { chromium } = require('playwright');
 
 const ui = path.join(__dirname, '../ui');
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.webm': 'video/webm', '.svg': 'image/svg+xml' };
-const picture = n => `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="hsl(${n * 67} 60% 45%)"/><circle cx="420" cy="150" r="90" fill="hsl(${n * 67 + 40} 80% 65%)"/></svg>`;
+const strip = `<svg xmlns="http://www.w3.org/2000/svg" width="3072" height="72">${Array.from({ length: 24 }, (_, n) => `<rect x="${n * 128}" width="128" height="72" fill="hsl(${n * 15} 60% 45%)"/>`).join('')}</svg>`;
+const picture = n => n === 99 ? strip : `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="hsl(${n * 67} 60% 45%)"/><circle cx="420" cy="150" r="90" fill="hsl(${n * 67 + 40} 80% 65%)"/></svg>`;
 
 /** Runs in the page before app.js. */
 function mock() {
@@ -30,7 +31,7 @@ function mock() {
     list_items: () => structuredClone(db),
     buffer: () => ({ seconds: 47, keep: 60, clip: 15, marks: [{ ago: 22, id: 'kill' }, { ago: 22, id: 'triple' }, { ago: 5, id: 'death' }] }),
     thumbnail: a => `pic-${db.findIndex(i => i.path === a.path)}`,
-    filmstrip: () => 'pic-9',
+    filmstrip: () => 'pic-99',
     details: () => ({ tracks: ['Game', 'Discord'], moments: [[13, 'kill'], [11, 'kill'], [11, 'double'], [2, 'death']] }),
     set_config: a => { if (a.config.fps === 90) throw 'Not possible'; Object.assign(config, a.config); },
     delete_item: a => { bin.push(...db.filter(i => i.path === a.path)); db.splice(db.findIndex(i => i.path === a.path), 1); },
@@ -179,6 +180,35 @@ test('a card opens in the player and closes back', async () => {
   await until(() => p.locator('#viewer[open]').count(), 0);
   await until(() => p.locator('#stage video').count(), 0, 'the file is let go');
   await until(() => p.evaluate(() => [...document.querySelectorAll('.thumb')].filter(t => t.style.viewTransitionName).length), 0);
+});
+
+test('the timeline: pictures keep their shape, labels stay apart, dragging holds the video', async () => {
+  for (const [width, height] of [[960, 600], [1180, 760], [1920, 1030]]) {
+    await open({ width, height });
+    await p.locator('.clip').first().click();
+    await p.locator('#strip i').first().waitFor();
+    const s = await p.evaluate(() => {
+      const box = s => document.querySelector(s).getBoundingClientRect(), all = [...document.querySelectorAll('#strip i')].map(i => i.getBoundingClientRect());
+      const labels = [...document.querySelectorAll('#moments button')].map(b => b.getBoundingClientRect());
+      return { ratio: all[0].width / all[0].height, spare: all.at(-1).right - box('#track').right, one: all[0].width, apart: labels.every((l, n) => !n || l.left > labels[n - 1].right), labels: labels.length, inside: box('#v-full').right <= box('#controls').right + 1 };
+    });
+    assert.ok(Math.abs(s.ratio - 16 / 9) < .02, `${width}: ${s.ratio}`);
+    assert.ok(s.spare > -1 && s.spare < s.one, `${width}: filled to the end`);
+    assert.ok(s.apart && s.labels === 3, `${width}: labels`);
+    assert.ok(s.inside, `${width}: every button fits`);
+  }
+  await p.waitForTimeout(600); // the opening animation lies over the page
+  await p.evaluate(() => video.play());
+  const t = await p.locator('#track').boundingBox();
+  await p.mouse.move(t.x + 200, t.y + 26);
+  await p.mouse.down();
+  for (let x = 200; x < t.width; x += 40) await p.mouse.move(t.x + x, t.y + 26);
+  await p.mouse.move(t.x + t.width - 1, t.y + 26);
+  await p.waitForTimeout(300);
+  assert.ok(await p.evaluate(() => video.paused && !video.seeking && position() === video.duration), 'waits at the end, also when the file is shorter than expected');
+  await p.mouse.move(t.x + 300, t.y + 26);
+  await p.mouse.up();
+  await until(() => p.evaluate(() => video.paused), false, 'goes on');
 });
 
 test('4:3 clips fill the screen, unless turned off', async () => {

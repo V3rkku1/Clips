@@ -233,7 +233,7 @@ fn best_moment(length: f64, moments: &[(f32, String)]) -> Option<f64> {
     Some((length - last - 0.3).max(0.0))
 }
 
-/// Cached picture of a clip: one frame, or ten side by side for the timeline.
+/// Cached picture of a clip: one frame, or 24 side by side for the timeline.
 pub fn thumbnail(app: &App, path: &Path, strip: bool) -> Result<PathBuf> {
     let meta = path.metadata()?;
     let mut h = DefaultHasher::new();
@@ -241,7 +241,7 @@ pub fn thumbnail(app: &App, path: &Path, strip: bool) -> Result<PathBuf> {
     let dir = app.cache.join("thumbs");
     let length = duration(path);
     let best = length.filter(|_| !strip).and_then(|l| best_moment(l, &details(path).ok()?.moments));
-    let out = dir.join(format!("{:016x}{}.jpg", h.finish(), if strip { "-strip" } else if best.is_some() { "-best" } else { "" }));
+    let out = dir.join(format!("{:016x}{}.jpg", h.finish(), if strip { "-strip24" } else if best.is_some() { "-best" } else { "" }));
     if !out.exists() {
         fs::create_dir_all(&dir)?;
         let mut c = recorder::ffmpeg();
@@ -250,7 +250,7 @@ pub fn thumbnail(app: &App, path: &Path, strip: bool) -> Result<PathBuf> {
             Some(d) if strip => {
                 c.args(["-skip_frame", "nokey"]);
                 // The last keyframe is up to a second before the end.
-                format!("fps=10/{:.3}:round=up,scale=128:72,tile=10x1", (d - 1.0).max(0.5))
+                format!("fps=24/{:.3}:round=up,scale=-2:72,tile=24x1", (d - 1.0).max(0.5))
             }
             _ => {
                 c.args(["-ss", &format!("{:.2}", best.unwrap_or(length.unwrap_or(0.0) / 2.0))]);

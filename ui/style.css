@@ -122,6 +122,7 @@ header { display: flex; align-items: center; gap: 8px; padding-left: 18px; min-w
 #ticks i { border-left: 1px solid #ffffff14; }
 #marks i { border-left: 2px solid; padding-left: 6px; font: 700 12px/36px "Segoe UI Variable Text", "Segoe UI", Inter, sans-serif; color: var(--tape); }
 #marks :is(.kill, .headshot, .death) { opacity: .5; }
+#marks .flip { translate: 0; border: 0 solid; border-right-width: 2px; padding: 0 6px 0 0; }
 #aim { left: auto !important; background: var(--tape); opacity: 0; overflow: visible; }
 #tape:hover #aim { opacity: 1; }
 #aim b { position: absolute; top: 50%; right: 10px; translate: 0 -50%; font-size: 13px; font-weight: 650; white-space: nowrap; background: var(--tape); color: var(--ink); padding: 3px 6px; border-radius: 5px; }
@@ -360,7 +361,7 @@ dialog.wide[open] { grid-template-columns: minmax(0, 1fr); }
 #z-reset { min-width: 48px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 #moments { position: relative; height: 24px; }
 #moments:empty { display: none; }
-#moments button { position: absolute; translate: -50%; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--control); font-size: 11.5px; font-weight: 700; }
+#moments button { position: absolute; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--control); font-size: 11.5px; font-weight: 700; }
 #moments button:not(.kill, .headshot, .death) { background: var(--tape); color: var(--ink); z-index: 1; }
 #moments button:hover { background: var(--text); color: var(--bg); z-index: 2; }
 #player:fullscreen #hud { position: absolute; inset: auto 0 0; padding: 60px 28px 22px; background: linear-gradient(#0000, #000c 55%); }
@@ -370,8 +371,11 @@ dialog.wide[open] { grid-template-columns: minmax(0, 1fr); }
 #v-crop, #v-replace { display: flex; align-items: center; justify-content: space-between; flex-direction: row-reverse; font-weight: 500; padding: 2px 0 !important; }
 #v-time { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; margin-left: 8px; white-space: nowrap; }
 #v-speed { padding: 7px 4px; }
-#track { position: relative; height: 52px; border-radius: 8px; background: var(--panel) center / 100% 100% no-repeat; }
-#range { position: absolute; inset-block: 0; border: 3px solid var(--tape); border-inline-width: 10px; border-radius: 8px; }
+#track { position: relative; height: 52px; border-radius: 8px; overflow: hidden; background: var(--panel); }
+#strip { position: absolute; inset: 0; display: flex; }
+#strip i { flex: none; background-size: 2400% 100%; }
+#hits i { position: absolute; inset-block: 0; width: 2px; margin-left: -1px; background: var(--text); opacity: .7; box-shadow: 0 0 0 1px #0006; }
+#range { position: absolute; inset-block: 0; border: 3px solid var(--tape); border-inline-width: 10px; border-radius: 8px; box-shadow: 0 0 0 100vw #000a; }
 #head { position: absolute; inset-block: 0; width: 3px; margin-left: -1.5px; background: var(--text); box-shadow: 0 0 0 1px #0008; }
 #track input { appearance: none; position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; background: none; }
 #t-start, #t-end { pointer-events: none; }
@@ -385,7 +389,13 @@ dialog.wide[open] { grid-template-columns: minmax(0, 1fr); }
 #toast { inset: auto auto 28px 50%; translate: -50%; border: 0; border-radius: var(--r); padding: 11px 18px; font-weight: 600; background: #343a4b; color: var(--text); max-width: 60vw; box-shadow: 0 8px 30px #0008; }
 @media (prefers-reduced-motion: reduce) { *, ::after { transition: none !important; } }
 #player { container-type: inline-size; }
-@container (width < 590px) { #v-back, #v-forward, #v-time, #v-volume { display: none; } }
+.v-main { container-type: inline-size; }
+@container (width < 700px) { #v-back, #v-forward { display: none; } }
+@container (width < 590px) {
+  #v-volume, #z-in, #z-out { display: none; } /* the wheel zooms too */
+  .v-title { flex-wrap: wrap; row-gap: 6px; }
+  #v-name { flex-basis: 100%; }
+}
 .export > b { padding-top: 0; padding-bottom: 2px; }
 
 /* Without the editing tools the clip gets the space. */

@@ -53,8 +53,10 @@ const tag = i => TAGS[Object.keys(TAGS).find(t => i.name.startsWith(t))];
 const RANK = ['PENTA', 'ACE', '4K', '3K', 'KNIFE', '2K', 'WIN', 'MVP', 'HS'];
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 function ago(ms) {
-  const m = (ms - Date.now()) / 6e4;
-  return m > -60 ? relative.format(Math.round(m), 'minute') : m > -1440 ? relative.format(Math.round(m / 60), 'hour') : relative.format(Math.round(m / 1440), 'day');
+  const m = (ms - Date.now()) / 6e4, midnight = t => new Date(t).setHours(0, 0, 0, 0);
+  if (m > -1) return relative.format(0, 'second');
+  // Days as in the headings: what is 26 hours old may be from yesterday.
+  return m > -60 ? relative.format(Math.round(m), 'minute') : m > -1440 ? relative.format(Math.round(m / 60), 'hour') : relative.format(Math.round((midnight(ms) - midnight(Date.now())) / 864e5), 'day');
 }
 // ---------- Library ----------
 
@@ -623,7 +625,9 @@ function openViewer(i, through = playlist) {
   shown.addEventListener(video ? 'loadedmetadata' : 'load', () => { if (current === i) fill(squeezed(shown) && localStorage.fill !== ''); });
   $('stage').replaceChildren(shown);
   drawZoom();
-  $('moments').replaceChildren();
+  strip = target = going = null;
+  drawStrip();
+  drawMoments([]);
   $('v-tracks').replaceChildren();
   quiet = false;
   $('v-text').value = '';
@@ -641,10 +645,14 @@ function openViewer(i, through = playlist) {
     video.onpause = () => setIcon($('v-play'), 'play');
     video.onerror = () => toast(playsHevc ? 'This video cannot be played' : 'This may be a HEVC clip. To play it here, install HEVC Video Extensions from the Microsoft Store.');
     drawTrim();
-    $('track').style.backgroundImage = '';
+    video.onseeked = () => { if (target !== going) video.currentTime = going = target; else { target = going = null; drawHead(); } };
     // Pictures along the timeline. Long recordings would take too long to scan.
     invoke('details', { path: i.path }).then(d => { if (current === i) { drawMoments(d.moments); drawTracks(d.tracks); } }, () => {});
-    if (i.seconds < 300) invoke('filmstrip', { path: i.path }).then(p => { if (current === i) $('track').style.backgroundImage = `url("${convertFileSrc(p)}")`; }, () => {});
+    if (i.seconds < 300) invoke('filmstrip', { path: i.path }).then(p => {
+      const img = new Image();
+      img.onload = () => { if (current === i) { strip = img; drawStrip(); } };
+      img.src = convertFileSrc(p);
+    }, () => {});
   }
   // Not modal: the sidebar and the title bar stay in use.
   if (!$('viewer').open) $('viewer').show();
@@ -751,7 +759,30 @@ function awake() {
 $('player').onpointermove = awake;
 document.onfullscreenchange = () => { $('v-full').classList.toggle('on', !!document.fullscreenElement); awake(); };
 
-// ---------- Kills on the timeline ----------
+// ---------- Pictures and kills on the timeline ----------
+
+const PICTURES = 24; // so many lie side by side in the file, see `thumbnail` in library.rs
+let strip = null;
+/** Pictures keep their shape, so how many fit depends on the width. The last one is cut off. */
+function drawStrip() {
+  const { clientWidth: width, clientHeight: height } = $('track');
+  if (!strip || !width) return $('strip').replaceChildren();
+  const ratio = $('stage').classList.contains('fill') ? 16 / 9 : strip.naturalWidth / PICTURES / strip.naturalHeight, w = height * ratio;
+  $('strip').replaceChildren(...Array.from({ length: Math.ceil(width / w) }, (_, n) => {
+    const nth = Math.min(Math.floor((n + .5) * w / width * PICTURES), PICTURES - 1);
+    return el('i', { style: `width:${w}px;background-image:url("${strip.src}");background-position-x:${nth / (PICTURES - 1) * 100}%` });
+  }));
+}
+/** Every label above its moment, moved aside where two would cover each other. */
+function placeMoments() {
+  const all = [...$('moments').children], width = $('moments').clientWidth, gap = 3, sizes = all.map(b => b.offsetWidth);
+  const wish = all.map((b, n) => Math.min(Math.max(6 + b.dataset.at * (width - 12) - sizes[n] / 2, 0), width - sizes[n])), left = [...wish];
+  for (let n = 1; n < all.length; n++) left[n] = Math.max(left[n], left[n - 1] + sizes[n - 1] + gap);
+  for (let n = all.length - 1, end = width; n >= 0; n--) end = (left[n] = Math.min(left[n], end - sizes[n])) - gap;
+  // shortcut: more labels than fit lie over each other, group them if long recordings need it.
+  all.forEach((b, n) => { b.style.left = `${(left[0] < 0 ? wish : left)[n]}px`; });
+}
+new ResizeObserver(() => { drawStrip(); placeMoments(); }).observe($('track'));
 
 let stops = [];
 function drawMoments(list) {
@@ -764,14 +795,25 @@ function drawMoments(list) {
     else best.push({ at, id });
   }
   stops = best.map(b => Math.max(b.at - 2.5, 0));
-  $('moments').replaceChildren(...best.map((b, n) => el('button', { className: b.id, title: `Jump to ${time(b.at)}`, style: `left:calc(6px + ${b.at / current.seconds} * (100% - 12px))`, onclick: () => jump(stops[n]) },
+  $('moments').replaceChildren(...best.map((b, n) => el('button', { className: b.id, title: `Jump to ${time(b.at)}`, 'data-at': b.at / current.seconds, onclick: () => jump(stops[n]) },
     b.id === 'kill' ? 'Kill' : EVENTS[b.id])));
+  $('hits').replaceChildren(...best.map(b => el('i', { style: `left:calc(6px + ${b.at / current.seconds} * (100% - 12px))` })));
+  placeMoments();
 }
-const jump = to => { video.currentTime = Math.min(Math.max(to, 0), current.seconds); drawHead(); };
-const nextMoment = () => { if (stops.length) { jump(stops.find(s => s > video.currentTime + .1) ?? stops[0]); video.play(); } };
+/** Where the video goes next. One jump at a time: a new one every time the mouse moves would show no picture until it stops. */
+let target = null, going = null;
+const position = () => target ?? video.currentTime;
+const jump = to => {
+  target = Math.min(Math.max(to, 0), current.seconds);
+  if (!video.seeking) video.currentTime = going = target;
+  drawHead();
+};
+const nextMoment = () => { if (stops.length) { jump(stops.find(s => s > position() + .1) ?? stops[0]); video.play(); } };
 
+// Stands still while the timeline is dragged: reaching the end would start it over under the mouse.
+let held = false;
 function tick() {
-  if (!video) return;
+  if (!video || held) return;
   const { ended } = video;
   if (ended || video.currentTime >= range.end) {
     // A trimmed clip repeats, so that the cut can be judged.
@@ -784,10 +826,10 @@ function tick() {
 }
 function drawHead() {
   // The browser insets range thumbs by half their width; match that.
-  const at = video.currentTime / current.seconds;
+  const at = position() / current.seconds;
   $('head').style.left = `calc(6px + ${at} * (100% - 12px))`;
-  $('t-seek').value = video.currentTime;
-  $('v-time').textContent = `${time(video.currentTime)} / ${time(current.seconds)}`;
+  $('t-seek').value = position();
+  $('v-time').textContent = `${time(position())} / ${time(current.seconds)}`;
 }
 function drawTrim() {
   $('t-start').value = range.start;
@@ -803,21 +845,23 @@ function playPause() {
   if (video.currentTime < range.start || video.currentTime >= range.end - .05) video.currentTime = range.start;
   video.play();
 }
-const step = frames => { video.pause(); video.currentTime = Math.min(Math.max(video.currentTime + frames / config.fps, 0), current.seconds); video.onseeked = drawHead; };
+const step = frames => { video.pause(); jump(position() + frames / config.fps); };
 $('v-back').onclick = () => step(-1);
 $('v-forward').onclick = () => step(1);
 $('v-speed').onchange = e => { video.playbackRate = +e.target.value; };
 $('v-frame').onclick = async () => { await call('save_frame', { path: current.path, at: video.currentTime, crop: crop() }); toast('Frame saved to Screenshots'); };
 $('v-play').onclick = playPause;
-$('t-seek').oninput = e => { video.currentTime = +e.target.value; drawHead(); };
-$('t-start').oninput = e => { video.pause(); range.start = Math.min(+e.target.value, range.end - .5); video.currentTime = range.start; drawTrim(); };
-$('t-end').oninput = e => { video.pause(); range.end = Math.max(+e.target.value, range.start + .5); video.currentTime = range.end; drawTrim(); };
+$('t-seek').oninput = e => jump(+e.target.value);
+$('t-seek').onpointerdown = () => { held = !video.paused; video.pause(); };
+$('t-seek').onpointerup = $('t-seek').onpointercancel = () => { if (held) video?.play(); held = false; };
+$('t-start').oninput = e => { video.pause(); range.start = Math.min(+e.target.value, range.end - .5); jump(range.start); drawTrim(); };
+$('t-end').oninput = e => { video.pause(); range.end = Math.max(+e.target.value, range.start + .5); jump(range.end); drawTrim(); };
 $('v-mute').onclick = () => { quiet = !quiet; $('v-mute').classList.toggle('on', quiet); follow(); };
 $('v-volume').value = localStorage.volume ?? 1;
 $('v-volume').oninput = e => { video.volume = localStorage.volume = e.target.value; if (quiet) $('v-mute').click(); paint(e.target); };
 /** 5:4 to 16:10, which players stretch over a wide screen. Upright and very wide videos are meant to be that way. */
 const squeezed = v => { const r = (v.videoWidth || v.naturalWidth) / (v.videoHeight || v.naturalHeight); return r > 1.2 && r < 1.7; };
-const fill = on => { $('stage').classList.toggle('fill', on); $('v-fit').classList.toggle('on', on); };
+const fill = on => { $('stage').classList.toggle('fill', on); drawStrip(); $('v-fit').classList.toggle('on', on); };
 $('v-fit').onclick = () => {
   const on = !$('stage').classList.contains('fill');
   fill(on);
@@ -928,7 +972,7 @@ document.onkeydown = e => {
   else if (e.key === 'Delete') $('v-delete').click();
   else if (!video) return;
   else if (e.key === ' ' && !e.target.matches('button')) { e.preventDefault(); playPause(); }
-  else if (seek && !e.target.matches('#t-start, #t-end, #v-volume, #v-tracks input')) { e.preventDefault(); jump(video.currentTime + seek); }
+  else if (seek && !e.target.matches('#t-start, #t-end, #v-volume, #v-tracks input')) { e.preventDefault(); jump(position() + seek); }
   else if (frame) step(frame);
   else if (e.key === 'm') $('v-mute').click();
   else if (e.key === 'n') nextMoment();
@@ -1216,7 +1260,7 @@ async function renderTape() {
   $('ticks').replaceChildren(...Array.from({ length: Math.ceil(keep / every) - 1 }, (_, n) => (n + 1) * every)
     .filter(s => s < seconds).map(s => el('i', { style: `right:${at(s)}` })));
   $('marks').replaceChildren(...marks.filter(m => m.ago < seconds).map(m =>
-    el('i', { className: m.id, style: `right:${at(m.ago)}`, textContent: ['kill', 'headshot'].includes(m.id) ? '' : EVENTS[m.id] })));
+    el('i', { className: `${m.id} ${m.ago / keep * $('tape').clientWidth < 64 ? 'flip' : ''}`, style: `right:${at(m.ago)}`, textContent: ['kill', 'headshot'].includes(m.id) ? '' : EVENTS[m.id] })));
   $('marks').getAnimations().forEach(a => a.cancel());
   // Drifts until the next look at the buffer. Not next to a game: that would draw all the time on the game's GPU.
   if (document.hasFocus()) $('marks').animate([{ translate: '0' }, { translate: `-${at(1)}` }], { duration: 1000, fill: 'forwards' });
@@ -1248,6 +1292,8 @@ listen('saved', async e => {
 });
 listen('match', () => { if (!$('viewer').open) refresh(); });
 listen('problem', e => toast(e.payload));
+// While minimized the page sleeps and hears nothing.
+document.addEventListener('visibilitychange', async () => { if (!document.hidden && config) { ({ status } = await call('state')); renderStatus(); } });
 addEventListener('focus', () => { if (config && !$('viewer').open) refresh(); });
 
 (async () => {
