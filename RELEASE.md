@@ -9,12 +9,12 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 **League of Legends auto clips:** work by themselves.
 
 **New in 0.15.2**
+- VALORANT: auto clips work with every agent again. Since 0.15, kills with Sova, Iso, Jett, Phoenix, Sage, Omen, Neon, Killjoy, Deadlock, Skye, Vyse, Waylay, Yoru and mostly Tejo were not seen
 - Timeline: pictures keep their shape at every window size, kills are marked on it, and labels no longer cover each other
 - Timeline: dragging shows the picture as you go, and no longer jumps back to the start at the end of the clip
 - What a trim cuts off is darker
 - Small windows: every button under the video fits, and long names get their own line
 - Clips from yesterday say so, not "2 days ago"
-- A minimized window goes to sleep and gives memory back to your game
 
 **New in 0.15.1**
 - CS2: auto clips on training and workshop maps, where you shoot bots. For maps that run in warmup, turn on the arcade modes in Settings > Auto clips

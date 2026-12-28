@@ -1292,8 +1292,6 @@ listen('saved', async e => {
 });
 listen('match', () => { if (!$('viewer').open) refresh(); });
 listen('problem', e => toast(e.payload));
-// While minimized the page sleeps and hears nothing.
-document.addEventListener('visibilitychange', async () => { if (!document.hidden && config) { ({ status } = await call('state')); renderStatus(); } });
 addEventListener('focus', () => { if (config && !$('viewer').open) refresh(); });
 
 (async () => {

@@ -86,7 +86,6 @@ mod win {
         },
     };
     use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
-    use webview2_com::{Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler};
     use windows::{
         Wdk::Graphics::Direct3D::{D3DKMT_SCHEDULINGPRIORITYCLASS_ABOVE_NORMAL, D3DKMTSetProcessSchedulingPriorityClass},
         Win32::{
@@ -119,7 +118,7 @@ mod win {
                 WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
-        core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w},
+        core::{BOOL, HSTRING, PCWSTR, PWSTR, w},
     };
 
     pub fn disk_free(folder: &Path) -> Option<u64> {
@@ -131,12 +130,6 @@ mod win {
     /// Takes memory that nobody will read for a while out of our working set. It stays in RAM while there is some to spare, and is the first to go when a game needs it.
     pub fn rest(data: &[u8]) {
         let _ = unsafe { VirtualUnlock(data.as_ptr().cast(), data.len()) }; // always "fails" with ERROR_NOT_LOCKED, that is the documented way
-    }
-
-    /// Puts a hidden page to sleep and gives its memory back. It wakes up by itself when it is shown.
-    pub fn suspend(page: tauri::webview::PlatformWebview) {
-        let done = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-        let _ = unsafe { page.controller().CoreWebView2().and_then(|w| w.cast::<ICoreWebView2_3>()).and_then(|w| w.TrySuspend(&done)) }; // older WebView2: it stays awake
     }
 
     /// Asks a Riot program on this PC. Its certificate is self-signed, which is fine for an address that never leaves the PC.
@@ -602,7 +595,6 @@ mod stub {
         None
     }
     pub fn rest(_: &[u8]) {}
-    pub fn suspend(_: tauri::webview::PlatformWebview) {}
     pub fn local_get(_: u16, _: &str, _: &str) -> Result<Vec<u8>> {
         bail!("only on Windows")
     }

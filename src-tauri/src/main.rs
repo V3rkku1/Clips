@@ -478,7 +478,7 @@ fn show_window(app: &AppHandle) {
                     // A minimized window has no size. Its page would go on drawing if nobody told it.
                     if let WindowEvent::Resized(size) = e {
                         let page: &tauri::Webview = page.as_ref();
-                        let _ = if size.width == 0 { page.hide().and_then(|()| page.with_webview(sys::suspend)) } else { page.show() };
+                        let _ = if size.width == 0 { page.hide() } else { page.show() };
                     }
                 });
                 // Never leave the window invisible, even if the page fails to load.

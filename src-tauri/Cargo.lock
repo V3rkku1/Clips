@@ -479,7 +479,6 @@ dependencies = [
  "tauri-plugin-single-instance",
  "trash",
  "wasapi",
- "webview2-com",
  "windows 0.62.2",
 ]
 

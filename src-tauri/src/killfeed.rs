@@ -24,6 +24,8 @@ pub fn area(w: u32, h: u32) -> ([u32; 4], u32) {
 /// Gap between the feed and the edge of the screen.
 const MARGIN: usize = 11;
 const PORTRAIT: usize = 44;
+/// How much of the lines next to it is looked at.
+const LINE: usize = 24;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub struct Row {
@@ -105,7 +107,7 @@ pub fn own_rows(rgb: &[u8], w: usize) -> Vec<Row> {
     let teal = Counts::new(rgb, w, |r, g, b| g > 110 && g - r > 45 && g - b > 8 && b - r > 10);
     let red = Counts::new(rgb, w, |r, g, b| r > 130 && r - g > 70 && r - b > 55 && (g - b).abs() < 45);
 
-    let mut found: Vec<(u32, Row)> = (0..HEIGHT - ROW).filter_map(|top| own_row(&yellow, &teal, &red, w, top)).collect();
+    let mut found: Vec<(u32, Row)> = (0..HEIGHT - ROW).filter_map(|top| own_row(rgb, &yellow, &teal, &red, w, top)).collect();
     // Neighboring bands see the same row. The one with the most yellow sits right on it.
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
     let mut rows: Vec<Row> = Vec::new();
@@ -132,7 +134,18 @@ fn ring(rgb: &[u8], w: usize, row: &Row) -> bool {
     (row.split + 12..row.split + 26).any(|x| (row.top + 7..row.top + 16).any(|y| white(x, y, 13.0) >= 20 && white(x, y, 9.5) <= 8))
 }
 
-fn own_row(yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -> Option<(u32, Row)> {
+/// Thin yellow lines along the top and the bottom of your own rows, seen next to the portrait that ends at `x`.
+/// Yellower than what is above them and what is below, so scenery that shines through does not pass for them.
+fn lined(rgb: &[u8], w: usize, x: usize, top: usize) -> bool {
+    let yellow = |x: usize, y: usize| {
+        let p = &rgb[(y * w + x) * 3..][..3];
+        p[0].min(p[1]) as i32 - p[2] as i32
+    };
+    let line = |y: usize| y >= 3 && y + 3 < HEIGHT && (x..x + LINE).filter(|x| yellow(*x, y) > yellow(*x, y - 3).max(yellow(*x, y + 3)) + 6).count() * 10 >= LINE * 6;
+    x + LINE <= w && (top.saturating_sub(2)..top + 3).any(line) && (top + ROW - 3..top + ROW + 2).any(line)
+}
+
+fn own_row(rgb: &[u8], yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -> Option<(u32, Row)> {
     let (bottom, end) = (top + ROW, w - MARGIN);
     let filled = |c: &Counts| (0..end).map(|x| c.at(x, top, bottom) >= 11).collect::<Vec<_>>();
     let (t, r) = (filled(teal), filled(red));
@@ -160,18 +173,26 @@ fn own_row(yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -
 
     let split = cut(&t, &r);
     if count(&t[..split]) >= 20 && count(&r[split..]) >= 14 && count(&r[end - 62..end - 38]) >= 8 {
-        let strong: Vec<usize> = (0..split.saturating_sub(30)).filter(|x| yellow_at(*x) >= 7).collect();
-        let near = |l: usize| strong.iter().filter(|x| (l..l + PORTRAIT).contains(x)).count();
-        // The frame begins with an edge as high as the row. Flowers, leaves and the lines of a scope behind a teammate's row are lower.
-        let solid = |l: usize| (l..l + 12).filter(|x| yellow_at(*x) >= 17).count() >= 3;
-        let edges = strong.iter().copied().filter(|x| !strong.contains(&x.wrapping_sub(1)) && solid(*x));
-        let mine = |left: &usize| {
+        let above = |least: u16| (0..split.saturating_sub(30)).filter(|x| yellow_at(*x) >= least).collect::<Vec<_>>();
+        let starts = |v: Vec<usize>| v.clone().into_iter().filter(move |x| !v.contains(&x.wrapping_sub(1)));
+        let body = |left: &usize| {
             let text = split.saturating_sub(left + PORTRAIT);
-            // A teammate's portrait has teal behind it: yellow next to that is not a frame.
-            let portrait = (*left..left + 28).all(|x| teal.at(x, top, bottom) < 8);
-            near(*left) >= 4 && portrait && text > 30 && count(&t[left + 30..split]) * 10 >= text * 3
+            text > 30 && count(&t[left + 30..split]) * 10 >= text * 3
         };
-        if let Some(sum) = edges.filter(mine).map(|l| (l..(l + PORTRAIT).min(w)).map(|x| yellow_at(x) as u32).sum()).max() {
+        let strong = above(7);
+        // The frame begins with an edge as high as the row. Flowers, leaves and the lines of a scope behind a teammate's row are lower.
+        // A teammate's portrait has teal behind it: yellow next to that is not a frame.
+        let solid = |l: &usize| {
+            (*l..l + 12).filter(|x| yellow_at(*x) >= 17).count() >= 3
+                && strong.iter().filter(|x| (*l..l + PORTRAIT).contains(x)).count() >= 4
+                && (*l..l + 28).all(|x| teal.at(x, top, bottom) < 8)
+        };
+        // The hair or the collar of many agents covers that edge. Then the lines around the row tell: at least 88% of them are
+        // seen for every agent, 50% at most with flowers behind a teammate's row.
+        let around = |l: usize| (l..(l + PORTRAIT).min(w)).map(|x| yellow_at(x) as u32).sum::<u32>();
+        let covered = |l: &usize| around(*l) >= 50 && lined(rgb, w, l + PORTRAIT, top);
+        let edges = starts(strong.clone()).filter(solid).chain(starts(above(4)).filter(covered)).filter(body);
+        if let Some(sum) = edges.map(around).max() {
             return Some((sum, Row { kill: true, split, top, back: false }));
         }
     }
@@ -242,6 +263,18 @@ mod tests {
         fill(&mut img, 106, 58, 92, 12, YELLOW);
         row(&mut img, 54, 198, 368, [TEAL, RED], None);
         assert!(own_rows(&img, W).is_empty());
+
+        // My kills with an agent whose collar covers the left edge of the frame, like Sova's and Iso's. Without the lines it is a teammate's.
+        for lines in [true, false] {
+            let mut img = [90u8, 85, 80].repeat(W * HEIGHT);
+            row(&mut img, 54, 170, 360, [TEAL, RED], Some(true));
+            fill(&mut img, 170, 62, 40, 14, SKIN);
+            if lines {
+                fill(&mut img, 210, 54, 150, 1, [175, 182, 103]);
+                fill(&mut img, 210, 75, 150, 1, [175, 182, 103]);
+            }
+            assert_eq!(own_rows(&img, W).len(), lines as usize);
+        }
 
         // Phoenix in his ultimate: a ring in front of his name.
         let mut img = [90u8, 85, 80].repeat(W * HEIGHT);
