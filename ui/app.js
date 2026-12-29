@@ -179,12 +179,12 @@ const seen = new IntersectionObserver(entries => {
   pump();
 }, { scrollMargin: '200px' });
 
-const DAY = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
+const DAY = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', year: 'numeric' }), THIS_YEAR = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long' });
 function day(ms) {
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 864e5);
   if (days < 1) return 'Today';
   if (days === 1) return 'Yesterday';
-  return DAY.format(ms);
+  return (new Date(ms).getFullYear() === new Date().getFullYear() ? THIS_YEAR : DAY).format(ms);
 }
 
 function picture(i) {
@@ -988,8 +988,9 @@ function save(change) {
   const before = config;
   config = { ...config, ...change };
   const next = config;
+  renderStatus();
   saving = saving.catch(() => {}).then(() => call('set_config', { config: next }))
-    .catch(e => { config = { ...config, ...Object.fromEntries(Object.keys(change).map(k => [k, before[k]])) }; if (page === SETTINGS) renderSettings(); throw e; });
+    .catch(e => { config = { ...config, ...Object.fromEntries(Object.keys(change).map(k => [k, before[k]])) }; renderStatus(); if (page === SETTINGS) renderSettings(); throw e; });
   return saving;
 }
 const set = change => { save(change).catch(() => {}); };
@@ -1043,7 +1044,7 @@ function hotkey(name, label) {
       if (e.key !== 'Escape') {
         const key = e.key === 'Backspace' ? '' : [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.code].filter(Boolean).join('+');
         if (key && Object.entries(config.hotkeys).some(([n, k]) => n !== name && k === key)) toast(`${key} is already used`);
-        else { set({ hotkeys: { ...config.hotkeys, [name]: key } }); renderStatus(); }
+        else { set({ hotkeys: { ...config.hotkeys, [name]: key } }); }
       }
       done();
     };
@@ -1231,14 +1232,16 @@ let devices = { apps: [], mics: [], programs: [] };
 
 // ---------- Status ----------
 
+const AUTO = { 'Counter-Strike 2': 'cs2On', VALORANT: 'valorantOn', 'League of Legends': 'lolOn' };
 const ENCODERS = { h264_nvenc: 'NVIDIA GPU', h264_amf: 'AMD GPU', h264_qsv: 'Intel GPU', h264_mf: 'GPU', libx264: 'CPU (no GPU encoder)' };
 function renderStatus() {
   const s = status;
-  $('live').title = s.error ?? '';
+  const encoder = ENCODERS[s.encoder] ?? s.encoder, auto = AUTO[s.game];
+  $('live').title = s.error ?? (s.buffering ? `Recorded by: ${encoder}` : '');
   $('live-icon').replaceChildren(...(s.game && icons[s.game] ? [gameIcon(s.game)] : []));
   $('deck').className = [s.buffering && 'on', s.recording && 'rec', s.error && 'bad'].filter(Boolean).join(' ');
   $('live-title').textContent = s.recording ? 'Recording' : s.game ?? (s.buffering ? 'Desktop' : config.enabled ? 'Waiting for a game' : 'Replay is off');
-  $('live-text').textContent = s.error ?? (s.buffering ? ENCODERS[s.encoder] ?? s.encoder : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
+  $('live-text').textContent = s.error ?? (s.buffering ? !s.gpu ? encoder : auto ? `Auto clips ${config[auto] ? 'on' : 'off'}` : 'Clips with your key' : config.enabled ? 'Starts by itself' : 'Turn it on in Settings');
   $('live-key').textContent = config.hotkeys.clip ? keyName(config.hotkeys.clip) : 'Set key';
   $('tape').disabled = !s.buffering;
   for (const what of ['screenshot', 'bookmark']) document.querySelector(`[data-capture=${what}]`).disabled = !s.buffering;

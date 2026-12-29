@@ -37,22 +37,26 @@ pub struct Row {
     pub back: bool,
 }
 
-/// How often a color occurs in each column of any band of lines.
-struct Counts(Vec<u16>, usize);
+/// How often a color occurs in each column of any band of lines. A byte is enough for `HEIGHT` lines.
+struct Counts(Vec<u8>, usize);
 
 impl Counts {
-    fn new(rgb: &[u8], w: usize, is: impl Fn(i32, i32, i32) -> bool) -> Self {
-        let mut sums = vec![0; w * (rgb.len() / 3 / w + 1)];
-        for (y, line) in rgb.chunks_exact(w * 3).enumerate() {
-            let (above, below) = sums[y * w..].split_at_mut(w);
-            for ((p, a), b) in line.chunks_exact(3).zip(above).zip(below) {
-                *b = *a + is(p[0] as i32, p[1] as i32, p[2] as i32) as u16;
-            }
+    /// `is` must not branch (`&`, not `&&`), then the compiler looks at many pixels at once.
+    fn add(&mut self, y: usize, [r, g, b]: &[Vec<i16>; 3], is: impl Fn(i16, i16, i16) -> bool) {
+        let w = self.1;
+        let (above, below) = self.0[y * w..][..2 * w].split_at_mut(w);
+        let (r, g, b) = (&r[..w], &g[..w], &b[..w]);
+        for x in 0..w {
+            below[x] = above[x] + is(r[x], g[x], b[x]) as u8;
         }
-        Counts(sums, w)
     }
-    fn at(&self, x: usize, from: usize, to: usize) -> u16 {
+    fn at(&self, x: usize, from: usize, to: usize) -> u8 {
         self.0[to * self.1 + x] - self.0[from * self.1 + x]
+    }
+    /// Whether enough columns of the row at `top` have the color. Most of a match the feed is empty.
+    fn fills(&self, top: usize) -> bool {
+        let (from, to) = (&self.0[top * self.1..], &self.0[(top + ROW) * self.1..]);
+        to[..self.1 - MARGIN].iter().zip(from).map(|(to, from)| (to - from >= 11) as u16).sum::<u16>() >= 14
     }
 }
 
@@ -103,11 +107,18 @@ pub fn watching(rgb: &[u8], w: usize) -> bool {
 
 /// `rgb` is the upper right corner of the game, `w` x `HEIGHT`, whatever comes after it is ignored.
 pub fn own_rows(rgb: &[u8], w: usize) -> Vec<Row> {
-    let yellow = Counts::new(rgb, w, |r, g, b| r > 150 && g > 165 && g >= r - 8 && g - r < 75 && r.min(g) - b > 45);
-    let teal = Counts::new(rgb, w, |r, g, b| g > 110 && g - r > 45 && g - b > 8 && b - r > 10);
-    let red = Counts::new(rgb, w, |r, g, b| r > 130 && r - g > 70 && r - b > 55 && (g - b).abs() < 45);
+    let [mut yellow, mut teal, mut red] = [(); 3].map(|_| Counts(vec![0; w * (HEIGHT + 1)], w));
+    let mut line = [(); 3].map(|_| vec![0; w]);
+    for (y, pixels) in rgb.chunks_exact(w * 3).take(HEIGHT).enumerate() {
+        for (x, p) in pixels.chunks_exact(3).enumerate() {
+            (line[0][x], line[1][x], line[2][x]) = (p[0] as i16, p[1] as i16, p[2] as i16);
+        }
+        yellow.add(y, &line, |r, g, b| (r > 150) & (g > 165) & (g >= r - 8) & (g - r < 75) & (r.min(g) - b > 45));
+        teal.add(y, &line, |r, g, b| (g > 110) & (g - r > 45) & (g - b > 8) & (b - r > 10));
+        red.add(y, &line, |r, g, b| (r > 130) & (r - g > 70) & (r - b > 55) & ((g - b).abs() < 45));
+    }
 
-    let mut found: Vec<(u32, Row)> = (0..HEIGHT - ROW).filter_map(|top| own_row(rgb, &yellow, &teal, &red, w, top)).collect();
+    let mut found: Vec<(u32, Row)> = (0..HEIGHT - ROW).filter(|top| teal.fills(*top) && red.fills(*top)).filter_map(|top| own_row(rgb, &yellow, &teal, &red, w, top)).collect();
     // Neighboring bands see the same row. The one with the most yellow sits right on it.
     found.sort_by_key(|f| std::cmp::Reverse(f.0));
     let mut rows: Vec<Row> = Vec::new();
@@ -150,9 +161,6 @@ fn own_row(rgb: &[u8], yellow: &Counts, teal: &Counts, red: &Counts, w: usize, t
     let filled = |c: &Counts| (0..end).map(|x| c.at(x, top, bottom) >= 11).collect::<Vec<_>>();
     let (t, r) = (filled(teal), filled(red));
     let count = |v: &[bool]| v.iter().filter(|b| **b).count();
-    if count(&t) < 14 || count(&r) < 14 {
-        return None;
-    }
     // Yellow that goes on above or below is scenery.
     let yellow_at = |x: usize| {
         let above = yellow.at(x, top.saturating_sub(9), top.saturating_sub(3));
@@ -173,7 +181,7 @@ fn own_row(rgb: &[u8], yellow: &Counts, teal: &Counts, red: &Counts, w: usize, t
 
     let split = cut(&t, &r);
     if count(&t[..split]) >= 20 && count(&r[split..]) >= 14 && count(&r[end - 62..end - 38]) >= 8 {
-        let above = |least: u16| (0..split.saturating_sub(30)).filter(|x| yellow_at(*x) >= least).collect::<Vec<_>>();
+        let above = |least: u8| (0..split.saturating_sub(30)).filter(|x| yellow_at(*x) >= least).collect::<Vec<_>>();
         let starts = |v: Vec<usize>| v.clone().into_iter().filter(move |x| !v.contains(&x.wrapping_sub(1)));
         let body = |left: &usize| {
             let text = split.saturating_sub(left + PORTRAIT);

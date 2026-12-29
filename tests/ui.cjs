@@ -495,6 +495,20 @@ test('the recorder strip and what it announces', async () => {
   assert.equal(await p.inputValue('#v-name'), 'Quad Kill');
 });
 
+test('the recorder says whether auto clips are on, and a wide Home has no holes', async () => {
+  await open({ width: 1920, home: true });
+  assert.equal(await p.textContent('#live-text'), 'Auto clips on');
+  const says = change => p.evaluate(c => { Object.assign(status, c); renderStatus(); return $('live-text').textContent; }, change);
+  const top = await p.locator('.session').evaluateAll(l => l.map(s => s.offsetTop));
+  assert.equal(top.filter(y => y === top[0]).length, 5);
+  await p.click('#settings');
+  await p.getByRole('tab', { name: 'Auto clips' }).click();
+  await p.getByLabel('Counter-Strike 2', { exact: true }).click();
+  assert.equal(await p.textContent('#live-text'), 'Auto clips off');
+  assert.equal(await says({ game: 'Hades' }), 'Clips with your key');
+  assert.equal(await says({ gpu: false, encoder: 'libx264' }), 'CPU (no GPU encoder)');
+});
+
 test('stats count what the titles say, and lead to the clips', async () => {
   await p.evaluate(() => { db.push({ ...db[0], name: 'Triple Kill with AK-47 on Dust 2 #big 2026-12-22 10-00-00', path: 'C:\\V\\x.mp4', time: db[3].time }, { ...db[4], name: 'Fun with friends on Discord', path: 'C:\\V\\y.mp4' }); return refresh(); });
   const open = async () => { await p.locator('nav button', { hasText: 'Stats' }).click(); await p.locator('.tiles').waitFor(); };

@@ -17,15 +17,16 @@ class Game : Form {
     var t = new Timer { Interval = 33 }; t.Tick += delegate { Invalidate(); }; t.Start();
     Shown += delegate { SetForegroundWindow(Handle); Activate(); };
   }
-  // Colors and sizes measured on real matches at 720p: your own portrait has a yellow frame.
+  // Colors and sizes measured on real matches at 720p: your own portrait has a yellow frame, your own row a yellow line around it.
+  // The last row is played with an agent like Sova, whose portrait covers the left edge of the frame.
   void Line(Graphics g, int row, string killer, string victim, bool mine) {
     float u = Height / 720f, h = 22 * u, y = (64 + row * 26) * u, end = Width - 11 * u, x = end - 290 * u, split = end - 90 * u;
     using (var f = new Font("Segoe UI", 11 * u, FontStyle.Bold, GraphicsUnit.Pixel))
     using (var teal = new SolidBrush(Color.FromArgb(98, 216, 166))) using (var red = new SolidBrush(Color.FromArgb(236, 72, 80)))
     using (var yellow = new SolidBrush(Color.FromArgb(230, 244, 118))) using (var skin = new SolidBrush(Color.FromArgb(120, 85, 70))) {
       g.FillRectangle(teal, x, y, split - x, h); g.FillRectangle(red, split, y, end - split, h);
-      if (mine) g.FillRectangle(yellow, x, y, 40 * u, h);
-      g.FillRectangle(skin, x + 12 * u, y + 4 * u, 24 * u, h - 4 * u); g.FillRectangle(skin, end - 28 * u, y + 4 * u, 24 * u, h - 4 * u);
+      if (mine) { g.FillRectangle(yellow, x, y, 40 * u, h); g.FillRectangle(yellow, x, y, split - x, u); g.FillRectangle(yellow, x, y + h - u, split - x, u); }
+      if (row == 2) g.FillRectangle(skin, x, y + 8 * u, 40 * u, h - 8 * u); else g.FillRectangle(skin, x + 12 * u, y + 4 * u, 24 * u, h - 4 * u); g.FillRectangle(skin, end - 28 * u, y + 4 * u, 24 * u, h - 4 * u);
       g.DrawString(killer, f, Brushes.White, x + 46 * u, y + 4 * u); g.DrawString(victim, f, Brushes.White, split + 6 * u, y + 4 * u);
     }
   }
