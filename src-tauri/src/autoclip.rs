@@ -811,31 +811,43 @@ impl Feed {
         // But scenery that looked like a row now and then must not add up to one.
         self.0.retain(|e| now - e.seen < Duration::from_secs(1) || e.times >= 3 && (now - e.seen < Duration::from_secs(2) || now - e.first < Duration::from_secs(6)));
         let mut out = Vec::new();
-        for row in rows {
-            // Each entry stands for one row: two victims with names of equal width are two kills.
-            // Rows only ever move up.
-            let same = |e: &Entry| e.seen != now && e.row.kill == row.kill && e.row.split.abs_diff(row.split) <= 3 && row.top <= e.row.top + 4;
-            // Scenery showing through can shift the measured split of a row that stays put.
-            let shifted = |e: &Entry| e.seen != now && e.row.kill == row.kill && e.row.top.abs_diff(row.top) <= 2 && now - e.seen < Duration::from_millis(600);
-            // Rows stay longer than this. A new one comes in below them, so without one there this is still the old one,
-            // moved up and measured differently at the same time.
-            let moved = |e: &Entry| e.seen != now && e.row.kill == row.kill && row.top <= e.row.top + 4 && (now - e.first < Duration::from_secs(5) || row.top + 4 < e.row.top && now - e.seen < Duration::from_millis(600));
-            let known = self.0.iter().position(same).or_else(|| self.0.iter().position(shifted)).or_else(|| self.0.iter().position(moved));
-            let entry = match known {
-                Some(i) => &mut self.0[i],
-                None => {
-                    self.0.push(Entry { row: *row, first: now, seen: now, times: 0, back: false });
-                    self.0.last_mut().unwrap()
+        let mut rows = rows.to_vec();
+        // Rows that are surely old ones first: a new row must not take the entry of one that is still there.
+        for sure in [true, false] {
+            rows.retain(|row| {
+                // Scenery showing through can shift the measured split of a row that stays put.
+                let stays = |e: &Entry| e.seen != now && e.row.kill == row.kill && e.row.top.abs_diff(row.top) <= 2 && now - e.seen < Duration::from_millis(600);
+                // Rows stay longer than this. A new one comes in below them, so without one there this is still the old one,
+                // moved up and measured differently at the same time.
+                let moved = |e: &Entry| e.seen != now && e.row.kill == row.kill && row.top <= e.row.top + 4 && (now - e.first < Duration::from_secs(5) || row.top + 4 < e.row.top && now - e.seen < Duration::from_millis(600));
+                let known = if sure {
+                    // Each entry stands for one row: two victims with names of equal width are two kills. The older one leaves first.
+                    // Rows only ever move up, but may be measured some pixels too low.
+                    let same = |e: &Entry| e.seen != now && e.row.kill == row.kill && e.row.split.abs_diff(row.split) <= 3 && row.top <= e.row.top + 8;
+                    let Some((i, _)) = self.0.iter().enumerate().filter(|(_, e)| same(e)).min_by_key(|(_, e)| (!stays(e), now - e.seen, e.row.top)) else {
+                        return true;
+                    };
+                    Some(i)
+                } else {
+                    self.0.iter().position(stays).or_else(|| self.0.iter().position(moved))
+                };
+                let entry = match known {
+                    Some(i) => &mut self.0[i],
+                    None => {
+                        self.0.push(Entry { row: *row, first: now, seen: now, times: 0, back: false });
+                        self.0.last_mut().unwrap()
+                    }
+                };
+                entry.row = *row;
+                entry.seen = now;
+                entry.times += 1;
+                entry.back |= row.back;
+                // Three sightings: not a row sliding in, not scenery passing by.
+                if entry.times == 3 && !entry.back {
+                    out.push((row.kill, entry.first));
                 }
-            };
-            entry.row = *row;
-            entry.seen = now;
-            entry.times += 1;
-            entry.back |= row.back;
-            // Three sightings: not a row sliding in, not scenery passing by.
-            if entry.times == 3 && !entry.back {
-                out.push((row.kill, entry.first));
-            }
+                false
+            });
         }
         out
     }
@@ -1123,6 +1135,14 @@ mod tests {
         }
         assert!(look(34_000, &[(true, 368, 28)]).is_empty() && look(34_250, &[(true, 368, 28)]).is_empty());
         assert_eq!(look(34_500, &[(true, 368, 28)]), [true]);
+        // Two victims with names of equal width. The first row leaves, the second moves up, then a third kill comes in where it was.
+        for ms in [36_000, 36_250, 36_500, 36_750] {
+            look(ms, &[(true, 368, 54), (true, 368, 107)]);
+        }
+        look(37_250, &[(true, 368, 106)]);
+        look(37_500, &[(true, 368, 54)]);
+        assert!(look(37_750, &[(true, 368, 28), (true, 344, 107)]).is_empty() && look(38_000, &[(true, 368, 28), (true, 344, 106)]).is_empty());
+        assert_eq!(look(38_250, &[(true, 368, 28), (true, 344, 107)]), [true]);
         look(40_000, &[(false, 300, 28)]);
         look(40_250, &[(false, 300, 28)]);
         assert_eq!(look(40_500, &[(false, 300, 28)]), [false]);
@@ -1142,6 +1162,40 @@ mod tests {
                 let at = |i: usize| t + Duration::from_secs_f32(i as f32 / 30.0);
                 for (kill, first) in feed.update(&rows[i], at(i)) {
                     println!("start {start}: {} at {:.1} s", if kill { "kill" } else { "death" }, (first - t).as_secs_f32());
+                }
+            }
+        }
+    }
+
+    /// Kills and clips of somebody's stream, times in seconds. Reads raw pictures, four a second, cut out and scaled like
+    /// `killfeed::area` says: ffmpeg ... | CLIPS_W=<width> cargo test real_vod -- --nocapture. CLIPS_RESPAWNS=1 for deathmatch.
+    #[test]
+    fn real_vod() {
+        let Ok(w) = std::env::var("CLIPS_W") else { return };
+        let w: usize = w.parse().unwrap();
+        let respawns = std::env::var_os("CLIPS_RESPAWNS").is_some();
+        let cfg = Config::default();
+        let t = Instant::now();
+        let (mut feed, mut round, mut kills, mut pending) = (Feed::default(), Round::default(), Kills::default(), None::<Pending>);
+        let mut rgb = vec![0; w * killfeed::PICTURE * 3];
+        let mut input = std::io::stdin().lock();
+        let mut n = 0;
+        let s = |i: Instant| (i - t).as_secs_f32();
+        while input.read_exact(&mut rgb).is_ok() {
+            let now = t + Duration::from_millis(250 * n);
+            n += 1;
+            if let Some(p) = pending.take_if(|p| p.due <= now) {
+                println!("CLIP {:.2} {:.2} {}", s(p.first) - cfg.before as f32, s(now), title(&p.best, None));
+            }
+            let own = killfeed::own_rows(&rgb, w);
+            round.look(killfeed::watching(&rgb, w));
+            for (kill, at) in feed.update(&own, now) {
+                let events: Vec<_> = round.event(kill, None, respawns, at).into_iter().filter_map(|id| kills.named(id, at)).collect();
+                println!("{} {:.2} {:.2} {:?}", if kill { "KILL" } else { "DEATH" }, s(at), s(now), events.iter().map(|e| e.0).collect::<Vec<_>>());
+                for (id, first) in events {
+                    if cfg.valorant.contains(id) {
+                        pending = Some(Pending::add(pending.take(), Event { id, weapon: None, first }, now, Duration::from_secs(cfg.after as u64)));
+                    }
                 }
             }
         }

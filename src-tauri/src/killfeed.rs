@@ -146,14 +146,18 @@ fn ring(rgb: &[u8], w: usize, row: &Row) -> bool {
 }
 
 /// Thin yellow lines along the top and the bottom of your own rows, seen next to the portrait that ends at `x`.
-/// Yellower than what is above them and what is below, so scenery that shines through does not pass for them.
+/// Yellower than what is above them and what is below, so scenery that shines through does not pass for them. In the gaps
+/// between rows a golden wall does. That is orange: one of the lines has to be as green as it is red.
 fn lined(rgb: &[u8], w: usize, x: usize, top: usize) -> bool {
+    let pixel = |x: usize, y: usize| [0, 1, 2].map(|c| rgb[(y * w + x) * 3 + c] as i32);
     let yellow = |x: usize, y: usize| {
-        let p = &rgb[(y * w + x) * 3..][..3];
-        p[0].min(p[1]) as i32 - p[2] as i32
+        let [r, g, b] = pixel(x, y);
+        r.min(g) - b
     };
-    let line = |y: usize| y >= 3 && y + 3 < HEIGHT && (x..x + LINE).filter(|x| yellow(*x, y) > yellow(*x, y - 3).max(yellow(*x, y + 3)) + 6).count() * 10 >= LINE * 6;
-    x + LINE <= w && (top.saturating_sub(2)..top + 3).any(line) && (top + ROW - 3..top + ROW + 2).any(line)
+    let green = |x: usize, y: usize| pixel(x, y)[1] + 5 >= pixel(x, y)[0];
+    let line = |y: usize, any: bool| y >= 3 && y + 3 < HEIGHT && (x..x + LINE).filter(|x| yellow(*x, y) > yellow(*x, y - 3).max(yellow(*x, y + 3)) + 6 && (any || green(*x, y))).count() * 10 >= LINE * 6;
+    let [above, below] = [top.saturating_sub(2)..top + 3, top + ROW - 3..top + ROW + 2];
+    x + LINE <= w && above.clone().any(|y| line(y, true)) && below.clone().any(|y| line(y, true)) && above.chain(below).any(|y| line(y, false))
 }
 
 fn own_row(rgb: &[u8], yellow: &Counts, teal: &Counts, red: &Counts, w: usize, top: usize) -> Option<(u32, Row)> {
@@ -180,7 +184,9 @@ fn own_row(rgb: &[u8], yellow: &Counts, teal: &Counts, red: &Counts, w: usize, t
     };
 
     let split = cut(&t, &r);
-    if count(&t[..split]) >= 20 && count(&r[split..]) >= 14 && count(&r[end - 62..end - 38]) >= 8 {
+    // The victim's name stands on red. Not so in the player's own row after coming back to life, even when the hit effect tints it.
+    let name = split..split.max(end - 38);
+    if count(&t[..split]) >= 20 && count(&r[split..]) >= 14 && count(&r[name.clone()]) * 4 > name.len().max(40) {
         let above = |least: u8| (0..split.saturating_sub(30)).filter(|x| yellow_at(*x) >= least).collect::<Vec<_>>();
         let starts = |v: Vec<usize>| v.clone().into_iter().filter(move |x| !v.contains(&x.wrapping_sub(1)));
         let body = |left: &usize| {
@@ -283,6 +289,26 @@ mod tests {
             }
             assert_eq!(own_rows(&img, W).len(), lines as usize);
         }
+
+        // A long name leaves no red in front of the portrait.
+        let mut img = [90u8, 85, 80].repeat(W * HEIGHT);
+        row(&mut img, 54, 170, 314, [TEAL, RED], Some(true));
+        fill(&mut img, W - MARGIN - 62, 58, 24, 14, [255; 3]);
+        assert_eq!(own_rows(&img, W).len(), 1);
+
+        // I come back to life, my portrait tinted red by a hit.
+        let mut img = [90u8, 85, 80].repeat(W * HEIGHT);
+        row(&mut img, 54, 250, 360, [TEAL, TEAL], Some(true));
+        fill(&mut img, W - MARGIN - 40, 54, 40, ROW, RED);
+        assert!(own_rows(&img, W).is_empty());
+
+        // Teammates' kills in front of a golden wall. It shines through one of them and looks like lines in the gaps between them.
+        let mut img = [214u8, 170, 80].repeat(W * HEIGHT);
+        for y in [28, 54, 80] {
+            row(&mut img, y, 172, 378, [TEAL, RED], None);
+        }
+        fill(&mut img, 256, 56, 8, 8, YELLOW);
+        assert!(own_rows(&img, W).is_empty());
 
         // Phoenix in his ultimate: a ring in front of his name.
         let mut img = [90u8, 85, 80].repeat(W * HEIGHT);

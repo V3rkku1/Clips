@@ -10,6 +10,7 @@ Instant replay for Windows games. Press **F8** and the last 15 seconds are saved
 
 **New in 0.15.2**
 - VALORANT: auto clips work with every agent again. Since 0.15, kills with Sova, Iso, Jett, Phoenix, Sage, Omen, Neon, Killjoy, Deadlock, Skye, Vyse, Waylay, Yoru and mostly Tejo were not seen
+- VALORANT: kills of players with long names were not seen. After two kills in a row, the next one could be missed
 - Home: big windows show more sessions instead of bigger pictures, with fewer empty spots between them
 - Next to the game's name you see whether auto clips are on
 - Half the work for reading the VALORANT kill feed
